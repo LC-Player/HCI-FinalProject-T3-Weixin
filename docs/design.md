@@ -2,7 +2,7 @@
 
 ## 目标与范围
 
-目标用户是离开工位后仍需跟进本机 T3 Code 任务的开发者。交付范围为一位授权微信用户、一台运行 T3 Code 0.1.15 的 Windows 主机、微信 ClawBot 私聊渠道，以及与 T3 已登记工作区的联调。
+目标用户是离开工位后仍需跟进本机 T3 Code 任务的开发者。交付范围为一位授权微信用户、一台运行 T3 Code 0.1.15 的 Windows 或 macOS 主机、微信 ClawBot 私聊渠道，以及与 T3 已登记工作区的联调。macOS 兼容性预检见 [macOS 配置验证](../evidence/macos-setup.md)。
 
 微信端负责接收任务、展示必要进展与结果、回答 Agent 提问、查看工作区改动并停止运行。Provider 登录、项目工作区、模型目录与权限审批由 T3 负责。
 
@@ -54,7 +54,7 @@ flowchart TB
     subgraph Phone[手机微信]
         W[ClawBot 私聊]
     end
-    subgraph Host[Windows 主机]
+    subgraph Host[本机 Windows 或 macOS]
         subgraph Bridge[微信直连网关]
             WX[weixin.mjs\n扫码登录 长轮询 发送消息]
             BR[bridge.mjs\n会话路由 事件通知]
@@ -85,7 +85,7 @@ flowchart TB
 
 ## T3 接口
 
-锁定版本：T3 Code 0.1.15。网关使用 T3 已有入口：
+锁定版本：T3 Code 0.1.15；macOS 兼容性预检使用 T3 0.1.17，正式验收仍需在锁定的版本上重新确认。网关使用 T3 已有入口：
 
 - `t3 auth session issue --subject mcp-client --scope orchestration:read --scope orchestration:operate --ttl 5m --token-only` 获取 MCP 访问令牌；`--subject weixin-bridge` 获取审批通道令牌。
 - MCP 工具：`t3_project_list`、`t3_project_read`、`orchestrator_capabilities`、`t3_thread_launch`、`t3_thread_send`、`t3_thread_read`、`t3_thread_list`、`t3_thread_interrupt`、`t3_pending_request`。

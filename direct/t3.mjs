@@ -155,6 +155,10 @@ export function createT3({ executable, mcpUrl }) {
   return {
     callTool,
 
+    async version() {
+      return (await run(["--version"])).trim();
+    },
+
     async projectList() {
       const projects = [];
       let cursor = 0;

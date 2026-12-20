@@ -31,6 +31,20 @@ async function load(path, fallback) {
   catch (error) { if (error.code === "ENOENT") return fallback; throw error; }
 }
 
+async function loadConfig() {
+  let config;
+  try {
+    config = JSON.parse(await readFile(join(here, "config.json"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error("缺少 direct/config.json，请从 direct/config.macos.example.json（macOS）或 direct/config.example.json（Windows）复制后填写");
+    }
+    throw new Error(`direct/config.json 解析失败：${error.message}`);
+  }
+  if (!config.t3Executable || !config.t3McpUrl) throw new Error("direct/config.json 需要填写 t3Executable 和 t3McpUrl");
+  return config;
+}
+
 function headers(authToken) {
   return {
     "content-type": "application/json",
@@ -88,9 +102,26 @@ async function login() {
   throw new Error("微信绑定超时");
 }
 
+async function check() {
+  const config = await loadConfig();
+  const t3 = createT3({ executable: config.t3Executable, mcpUrl: config.t3McpUrl });
+  const version = await t3.version();
+  const capabilities = await t3.capabilities();
+  const projects = await t3.projectList();
+  const account = await load(accountPath, null);
+  const providers = (capabilities.providers ?? [])
+    .filter(provider => (provider.models?.length ?? 0) > 0 &&
+      !(provider.constraints ?? []).some(constraint => /disabled/i.test(String(constraint))))
+    .map(provider => `${provider.displayName ?? provider.providerInstanceId}(${provider.models.length})`);
+  console.log(`T3 版本：${version}`);
+  console.log(`T3 MCP：${config.t3McpUrl} 连接成功`);
+  console.log(`可用 Provider：${providers.join("、") || "无"}`);
+  console.log(`T3 项目：${projects.length} 个`);
+  console.log(account ? "微信：已绑定" : "微信：尚未绑定，请执行 node direct/weixin.mjs login");
+}
+
 async function serve() {
-  const config = JSON.parse(await readFile(join(here, "config.json"), "utf8"));
-  if (!config.t3Executable || !config.t3McpUrl) throw new Error("direct/config.json 需要填写 t3Executable 和 t3McpUrl");
+  const config = await loadConfig();
   const account = await load(accountPath, null);
   if (!account) throw new Error("请先执行 login 绑定微信");
   const t3 = createT3({ executable: config.t3Executable, mcpUrl: config.t3McpUrl });
@@ -163,6 +194,14 @@ async function serve() {
   await Promise.all([messageLoop(), threadLoop()]);
 }
 
-if (process.argv[2] === "login") await login();
-else if (process.argv[2] === "serve") await serve();
-else console.log("用法：node weixin.mjs login|serve");
+const command = process.argv[2];
+if (command === "login") await login();
+else if (command === "serve") await serve();
+else if (command === "check") {
+  try {
+    await check();
+  } catch (error) {
+    console.error(`检查失败：${error.message}`);
+    process.exitCode = 1;
+  }
+} else console.log("用法：node weixin.mjs login|check|serve");

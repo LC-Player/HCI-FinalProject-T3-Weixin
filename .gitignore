@@ -3,4 +3,5 @@ runtime/
 openclaw-runtime/
 weixin-runtime/
 direct/config.json
+.DS_Store
 *.tmp

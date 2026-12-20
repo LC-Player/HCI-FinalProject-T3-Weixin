@@ -70,6 +70,18 @@ test("项目别名按标题、目录名与根路径匹配", () => {
   assert.equal(findProjectByRoot(projects, "c:\\PROJECTS\\reya").id, "p1");
 });
 
+test("macOS 路径可解析并按目录名匹配项目", () => {
+  assert.deepEqual(parseLeadingPath("/Users/you/projects/Reya 修复登录"), {
+    path: "/Users/you/projects/Reya", rest: "修复登录",
+  });
+  assert.deepEqual(parseLeadingPath("\"/Users/you/My Projects/Reya\" 修复登录"), {
+    path: "/Users/you/My Projects/Reya", rest: "修复登录",
+  });
+  const projects = [{ id: "p1", title: "Reya", workspaceRoot: "/Users/you/projects/Reya" }];
+  assert.equal(findProjectsByAlias(projects, "reya")[0].id, "p1");
+  assert.equal(findProjectByRoot(projects, "/Users/you/projects/Reya/").id, "p1");
+});
+
 test("单个问题直接作为答案，多个问题按行映射", () => {
   const single = [{ id: "q0", question: "颜色？" }];
   assert.deepEqual(buildQuestionAnswers(single, "蓝色"), { q0: "蓝色" });

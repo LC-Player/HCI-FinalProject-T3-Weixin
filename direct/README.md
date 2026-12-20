@@ -4,13 +4,16 @@
 
 ## 运行条件
 
-- Windows、Node.js 22+（微信审批通道使用内置 WebSocket）。
-- 本机 T3 Code 0.1.15 已运行，MCP 地址为 `http://127.0.0.1:3773/mcp`。
+- Windows 或 macOS、Node.js 22+（微信审批通道使用内置 WebSocket）。
+- 本机 T3 Code 已运行；项目锁定版本为 0.1.15，macOS 兼容性预检使用 0.1.17。MCP 地址默认为 `http://127.0.0.1:3773/mcp`，可用 `t3 mcp url` 确认。
+- 本机已安装 `t3` CLI：macOS 用 `command -v t3` 确认路径，Windows 配置示例使用安装目录下的 `t3.exe`。
 - 审批可在微信内直接处理；T3 线程链接保留在受理回执与 `/status` 中，需要时可在 T3 网页或桌面查看完整会话。
 
 ## 配置与启动
 
-复制 `config.example.json` 为 `config.json`，填写 `t3Executable` 和 `t3McpUrl`：
+Windows 从 `config.example.json` 复制为 `config.json`，macOS 从 `config.macos.example.json` 复制，然后填写 `t3Executable` 和 `t3McpUrl`。
+
+Windows：
 
 ```json
 {
@@ -19,14 +22,39 @@
 }
 ```
 
-```powershell
-npm install --prefix weixin-runtime --no-save --no-package-lock qrcode@1.5.4
-if (!(Test-Path direct\config.json)) { Copy-Item direct\config.example.json direct\config.json }
-node direct\weixin.mjs login
-& .\direct\start.ps1
+macOS：
+
+```json
+{
+  "t3Executable": "/Users/YOURNAME/.local/bin/t3",
+  "t3McpUrl": "http://127.0.0.1:3773/mcp"
+}
 ```
 
-绑定二维码保存在 `data/bind-qr.svg`，在 login 等待期间（最长 8 分钟）用微信扫码；要求 PIN 校验时请使用官方插件绑定。登录凭证保存在被 Git 忽略的 `data/account.json`。`start.ps1` 会在启动后确认进程仍在运行，失败时输出错误日志。执行 `& .\direct\stop.ps1` 停止后台网关，运行日志位于 `data`。
+两个平台都先安装二维码依赖并运行配置检查，再扫码绑定：
+
+```bash
+npm install --prefix weixin-runtime --no-save --no-package-lock qrcode@1.5.4
+node direct/weixin.mjs check
+node direct/weixin.mjs login
+```
+
+Windows 启动与停止：
+
+```powershell
+& .\direct\start.ps1
+& .\direct\stop.ps1
+```
+
+macOS 启动与停止：
+
+```bash
+chmod +x direct/start.sh direct/stop.sh
+./direct/start.sh
+./direct/stop.sh
+```
+
+`check` 会验证 T3 CLI、MCP 授权、Provider/项目读取，并提示微信是否已绑定。绑定二维码保存在 `data/bind-qr.svg`，在 login 等待期间（最长 8 分钟）用微信扫码；要求 PIN 校验时请使用官方插件绑定。登录凭证保存在被 Git 忽略的 `data/account.json`。启动脚本会在启动后确认进程仍在运行，失败时输出错误日志；运行日志位于 `data`。
 
 ## 微信操作
 
@@ -71,11 +99,19 @@ node direct\weixin.mjs login
 
 离线回归覆盖消息授权与去重、命令与路径解析、多行消息保留、Provider 路由、简短续聊只返回最终回复、长任务进度、微信审批与拒绝、提问回答、停止竞态、工作区改动与差异、任务改动归属、重启恢复等场景：
 
+Windows PowerShell：
+
 ```powershell
 node --test direct\policy.test.mjs direct\bridge.test.mjs
 ```
 
-真实微信联调记录见[验收记录](../evidence/acceptance.md)。
+macOS：
+
+```bash
+node --test direct/policy.test.mjs direct/bridge.test.mjs
+```
+
+真实微信联调记录见[验收记录](../evidence/acceptance.md)，macOS 配置预检见 [macOS 配置验证](../evidence/macos-setup.md)。
 
 ## 排错
 
@@ -84,3 +120,5 @@ node --test direct\policy.test.mjs direct\bridge.test.mjs
 - `处理微信审批需要 Node.js 22 及以上版本`：升级运行网关的 Node.js。
 - `/changes` 返回“不是 Git 仓库”：改动与差异查询依赖 Git 工作区。
 - 启动脚本输出“微信桥接启动失败”：查看终端打印的 `data/bridge.stderr.log` 末尾内容。
+- 启动脚本提示缺少 `direct/config.json`：Windows 复制 `direct/config.example.json`，macOS 复制 `direct/config.macos.example.json`。
+- macOS 上找不到 `t3`：用 `command -v t3` 找到可执行文件绝对路径，写入 `t3Executable`。
