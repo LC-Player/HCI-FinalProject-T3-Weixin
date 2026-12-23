@@ -15,6 +15,12 @@
 
 5. 说“终止当前会话”可停止当前运行的任务，保留历史记录。也能识别“中止当前绘画”等转写。新建时可说“新建会话，检查测试”，即使识别为“新建绘画，检查测试”也可用。任务正文保持原样。
 
+### 同音指令识别
+
+语音转写和文字输入共用本地拼音匹配。比如“心建橡木”可打开“新建项目”，“设置模形”可打开模型选择。匹配忽略声调，要求音节逐一相同。原词优先，多个不同操作同音时不猜测。
+
+在 `voice.mjs` 的指令词表中加入标准说法即可复用 `phonetic.mjs`。新建会话只检查开头，口述任务时可在指令后停顿，例如“新建绘画，检查绘画工具”。审批、权限确认词和序号不进行同音替换。
+
 ### 设置工具调用权限
 
 选择项目和服务商后，说或发送“设置工具调用权限”，按列表回复“选第一个”等。可选模式包括需要审批、自动接受编辑、自动模式、完全访问，以服务商支持的选项为准。放宽权限前需要在一分钟内复述提示中的确认词，例如“确认完全访问”。可以说“取消”退出。
@@ -54,10 +60,10 @@ macOS：
 }
 ```
 
-两个平台都先安装二维码依赖并运行配置检查，再扫码绑定：
+两个平台都先安装二维码和本地拼音依赖并运行配置检查，再扫码绑定：
 
 ```bash
-npm install --prefix weixin-runtime --no-save --no-package-lock qrcode@1.5.4
+npm install --prefix weixin-runtime --no-save --no-package-lock qrcode@1.5.4 pinyin-pro@3.29.5
 node direct/weixin.mjs check
 node direct/weixin.mjs login
 ```
@@ -127,13 +133,13 @@ chmod +x direct/start.sh direct/stop.sh
 Windows PowerShell：
 
 ```powershell
-node --test direct\policy.test.mjs direct\bridge.test.mjs
+node --test direct\policy.test.mjs direct\bridge.test.mjs direct\voice.test.mjs
 ```
 
 macOS：
 
 ```bash
-node --test direct/policy.test.mjs direct/bridge.test.mjs
+node --test direct/policy.test.mjs direct/bridge.test.mjs direct/voice.test.mjs
 ```
 
 真实微信联调记录见[验收记录](../evidence/acceptance.md)，macOS 配置预检见 [macOS 配置验证](../evidence/macos-setup.md)。
