@@ -36,7 +36,7 @@
 | `/new [任务]` | 在当前项目创建新线程；不带任务时把下一条普通消息作为任务 |
 | `/threads` | 列出当前项目最近 10 个线程、短编号与状态 |
 | `/use <序号或编号>` | 切换当前会话，并同步当前项目 |
-| `/provider [名称] [模型]` | 从 T3 `orchestrator_capabilities` 读取可用 Provider 与模型并选择新会话所用配置 |
+| `/provider [名称] [模型]` | 从 T3 `orchestrator_capabilities` 读取可用 Provider 与模型，通过 `t3_thread_configure` 更新当前线程，并保存新会话默认值 |
 | `/status` | 读取 T3 当前线程，显示状态、模型、最近步骤、等待事项与线程链接 |
 | `/approve [序号\|all]` | 读取待处理审批并提交 `accept` 决定 |
 | `/reject [序号] [原因]` | 读取待处理审批并提交 `decline` 决定与可选反馈 |
@@ -45,7 +45,7 @@
 | `/diff <序号或路径> [页码]` | 读取指定文件相对 `HEAD` 的差异，未跟踪文件生成新增差异，长差异分页 |
 | `/help` | 显示命令说明 |
 
-新会话的 Provider/模型优先级依次为 T3 项目默认模型、`/provider` 的选择、T3 返回的首个可用 Provider 的模型。`/provider` 选择会持久化，后续 `/new` 沿用。
+新会话的 Provider/模型优先级依次为 已保存的模型选择、T3 项目默认模型、T3 返回的首个可用 Provider 的模型。`/provider` 选择会持久化，后续 `/new` 沿用。
 
 ## 部署与模块
 
@@ -163,7 +163,7 @@ T3 线程状态包括 `preparing`、`starting`、`queued`、`running`、`waiting
 
 ## 权限与审批流
 
-新线程默认使用 `approval-required`。用户可通过“设置工具调用权限”调整当前项目和服务商的新线程权限。放宽权限需二次确认，设置保存到本地，不改变已有线程。提问通过外部 MCP `t3_pending_request respond` 回答，审批通过 T3 本机 WebSocket 命令提交，两类等待都在微信内完成。
+新线程默认使用 `approval-required`。用户可通过“设置工具调用权限”调整当前线程权限。放宽权限需二次确认，通过 WebSocket 发送 `thread.runtime-mode.set` 并回读验证，按项目和服务商保存新线程默认值。提问通过外部 MCP `t3_pending_request respond` 回答，审批通过 T3 本机 WebSocket 命令提交，两类等待都在微信内完成。
 
 - 提问等待：微信推送问题、选项与回复方式；单问题直接回复答案，多问题按行对应；网关调用 `t3_pending_request respond` 提交答案。
 - 审批等待：网关从活动项提取事项说明，并从线程快照 `runtimeRequests` 读取待处理请求编号；微信推送按序号排列的审批清单。用户发送 `/approve [序号|all]` 或 `/reject [序号] [原因]`，网关以 `runtime-request.respond` 提交 `accept` 或 `decline`。

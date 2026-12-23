@@ -249,8 +249,20 @@ export function createT3({ executable, mcpUrl }) {
       throw new Error("T3 审批状态读取失败");
     },
 
-    async respondApproval({ threadId, requestId, decision, feedback }) {
-      if (typeof globalThis.WebSocket !== "function") throw new Error("处理微信审批需要 Node.js 22 及以上版本");
+    configureThread(threadId, modelSelection) {
+      return callTool("t3_thread_configure", { threadId, ...(modelSelection ? { modelSelection } : {}) });
+    },
+
+    setRuntimeMode(threadId, runtimeMode) {
+      return this.dispatchCommand({ type: "thread.runtime-mode.set", threadId, runtimeMode });
+    },
+
+    respondApproval({ threadId, requestId, decision, feedback }) {
+      return this.dispatchCommand({ type: "runtime-request.respond", threadId, requestId, decision, ...(feedback ? { feedback } : {}) });
+    },
+
+    async dispatchCommand(command) {
+      if (typeof globalThis.WebSocket !== "function") throw new Error("发送 T3 指令需要 Node.js 22 及以上版本");
       let ticket;
       for (let attempt = 0; attempt < 2; attempt++) {
         const response = await fetch(`${baseUrl}/api/auth/websocket-ticket/rpc`, {
@@ -264,7 +276,7 @@ export function createT3({ executable, mcpUrl }) {
           apiTokenExpiresAt = 0;
           continue;
         }
-        if (!response.ok) throw new Error(`T3 审批通道 HTTP ${response.status}`);
+        if (!response.ok) throw new Error(`T3 指令通道 HTTP ${response.status}`);
         ticket = (await response.json()).ticket;
         break;
       }
@@ -288,17 +300,10 @@ export function createT3({ executable, mcpUrl }) {
           try { socket.close(); } catch { /* 连接已关闭 */ }
           if (error) reject(error); else resolve(value);
         };
-        const timer = setTimeout(() => finish(new Error("T3 审批请求超时")), WS_TIMEOUT_MS);
+        const timer = setTimeout(() => finish(new Error("T3 指令超时")), WS_TIMEOUT_MS);
         const rpcId = 1;
         socket.addEventListener("open", () => {
-          const payload = {
-            type: "runtime-request.respond",
-            commandId: randomUUID(),
-            threadId,
-            requestId,
-            decision,
-            ...(feedback ? { feedback } : {}),
-          };
+          const payload = { ...command, commandId: randomUUID() };
           socket.send(JSON.stringify({ _tag: "Request", id: rpcId, tag: "orchestration.dispatchCommand", payload, headers: [] }));
         });
         socket.addEventListener("message", event => {
@@ -316,10 +321,10 @@ export function createT3({ executable, mcpUrl }) {
           const cause = message.exit?.cause?.[0];
           const failure = cause?.error ?? cause?.defect ?? cause;
           const text = failure?.message ?? failure?.detail ?? (typeof failure === "string" ? failure : JSON.stringify(failure));
-          finish(new Error(text || "T3 拒绝了审批请求"));
+          finish(new Error(text || "T3 拒绝了指令"));
         });
-        socket.addEventListener("error", () => finish(new Error("无法连接 T3 审批通道")));
-        socket.addEventListener("close", event => { if (!settled) finish(new Error(`T3 审批通道已关闭（${event.code}）`)); });
+        socket.addEventListener("error", () => finish(new Error("无法连接 T3 指令通道")));
+        socket.addEventListener("close", event => { if (!settled) finish(new Error(`T3 指令通道已关闭（${event.code}）`)); });
       });
     },
   };

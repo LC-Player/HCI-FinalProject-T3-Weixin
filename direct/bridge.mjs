@@ -35,7 +35,7 @@ import {
 
 import { spokenControl } from "./voice.mjs";
 
-const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。\n⑤ 设置工具调用权限（新会话生效）\n⑥ 终止当前会话（保留历史）";
+const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。\n⑤ 设置工具调用权限\n⑥ 终止当前会话（保留历史）";
 
 const MODES = [
   { id: "approval-required", label: "需要审批" },
@@ -60,7 +60,7 @@ export const HELP_TEXT = [
   "/status：查看当前会话状态与 T3 入口。",
   "/approve [序号|all]：批准当前会话的等待审批项。",
   "/reject [序号] [原因]：拒绝当前会话的等待审批项。",
-  "/permissions：设置当前项目和服务商的新会话权限。",
+  "/permissions：设置当前会话和新会话的权限。",
   "/stop：停止当前会话的运行中任务。",
   "/changes：查看项目工作区的文件改动。",
   "/diff <序号或路径> [页码]：查看文件改动内容。",
@@ -253,19 +253,37 @@ export class Bridge {
   async offerPermissions() {
     if (!this.state.activeProjectId) return "请先说“选择项目”，选好后再说“设置工具调用权限”。";
     const project = await this.getProjectById(this.state.activeProjectId);
-    const selection = this.state.selection.modelSelection ?? await this.resolveDefaultModel(project);
+    const record = this.currentRecord();
+    const live = record ? await this.t3.configureThread(record.threadId) : null;
+    const selection = live?.modelSelection ?? this.state.selection.modelSelection ?? await this.resolveDefaultModel(project);
     const provider = enabledProviders(await this.t3.capabilities()).find(p => p.providerInstanceId === selection.instanceId);
     if (!provider) return "当前服务商不可用，请先说“设置模型”。";
     const key = JSON.stringify([project.id, selection.instanceId]);
-    const scope = project.title + " · " + selection.instanceId;
+    const threadId = record?.threadId ?? null;
+    const scope = [project.title, selection.instanceId, record ? "会话 " + record.code : "新会话"].join(" · ");
     const choices = MODES.filter(mode => !provider.runtimeModes?.length || provider.runtimeModes.includes(mode.id));
-    return this.offer("permissions", `${scope} · 新会话权限：${modeFor(this.state, key).label}\n已有会话保持原权限。请选择：`, choices, { key, scope });
+    const current = live ? MODES.find(m => m.id === live.runtimeMode)?.label ?? live.runtimeMode : modeFor(this.state, key).label;
+    return this.offer("permissions", `${scope} · 当前权限：${current}\n请选择：`, choices, { key, scope, threadId });
   }
 
-  async savePermission({ key, scope }, mode) {
+  async savePermission({ key, scope, threadId }, mode) {
+    const record = this.currentRecord();
+    if ((record?.threadId ?? null) !== threadId) throw new Error("会话已切换，请重新设置权限。");
+    if (record) {
+      const live = await this.t3.configureThread(threadId);
+      if (JSON.stringify([record.projectId, live.modelSelection.instanceId]) !== key) {
+        throw new Error("服务商已切换，请重新设置权限。");
+      }
+      if (live.runtimeMode !== mode.id) {
+        await this.t3.setRuntimeMode(threadId, mode.id);
+        const updated = await this.t3.configureThread(threadId);
+        if (updated.runtimeMode !== mode.id) throw new Error("T3 尚未确认新权限，请重新查看权限。");
+      }
+      record.runtimeMode = mode.id;
+    }
     this.state.permissions[key] = mode.id;
     await this.save();
-    return `${scope} · 已保存“${mode.label}”。仅对今后新建的会话生效，已有会话保持原权限。`;
+    return `${scope} · 已设置“${mode.label}”。已保存为该项目和服务商的新会话默认权限。`;
   }
 
   async handleControl(control, previous, meta) {
@@ -309,9 +327,9 @@ export class Bridge {
       if (dialog.action === "permissions") {
         if (choice.id === "approval-required") return this.savePermission(dialog, choice);
         this.dialog = { action: "confirmMode", mode: choice, decision: choice.label,
-          key: dialog.key, scope: dialog.scope, until: this.now() + 60_000 };
+          key: dialog.key, scope: dialog.scope, threadId: dialog.threadId, until: this.now() + 60_000 };
         const risk = choice.id === "auto-accept-edits" ? "文件编辑可能无需审批。" : "可能无需审批就能修改文件或执行命令。";
-        return `${dialog.scope} · ${choice.label}\n${risk}设置会保留并用于今后的新会话。\n一分钟内说“确认${choice.label}”，或说“取消”。`;
+        return `${dialog.scope} · ${choice.label}\n${risk}${dialog.threadId ? "将立即修改当前会话，并保存为新会话默认权限。" : "将保存为新会话默认权限。"}\n一分钟内说“确认${choice.label}”，或说“取消”。`;
       }
       if (dialog.action === "provider") return this.offer("model", choice.label + " · 选择模型", choice.models, { provider: choice.id });
       if (dialog.action === "model") return this.cmdProvider(dialog.provider + " " + choice.id, true);
@@ -696,7 +714,8 @@ export class Bridge {
         const shown = ids.slice(0, 6).join("、") + (ids.length > 6 ? ` 等 ${ids.length} 个` : "");
         lines.push(`- ${provider.displayName ?? provider.providerInstanceId}（${provider.providerInstanceId}）：${shown}`);
       }
-      const current = this.state.selection.modelSelection;
+      const record = this.currentRecord();
+      const current = record ? (await this.t3.configureThread(record.threadId)).modelSelection : this.state.selection.modelSelection;
       lines.push(current ? `当前选择：${current.instanceId} / ${current.model}` : "当前未选择；新会话使用项目默认模型，没有项目默认时使用首个可用模型。");
       return lines.join("\n");
     }
@@ -731,14 +750,21 @@ export class Bridge {
     }
     if (!modelId) throw new Error(`Provider ${provider.displayName} 没有可用模型。`);
     const selection = { instanceId: provider.providerInstanceId, model: modelId };
+    const record = this.currentRecord();
+    if (record) {
+      const updated = await this.t3.configureThread(record.threadId, selection);
+      if (updated.modelSelection?.instanceId !== selection.instanceId || updated.modelSelection?.model !== modelId) {
+        throw new Error("T3 尚未确认模型切换，请重新查看当前模型。");
+      }
+      record.providerInstanceId = selection.instanceId;
+      record.model = modelId;
+      record.runtimeMode = updated.runtimeMode ?? record.runtimeMode;
+    }
     this.state.selection.modelSelection = selection;
     this.state.providerModels[provider.providerInstanceId] = modelId;
     await this.save();
     const label = `${provider.displayName ?? provider.providerInstanceId}（${provider.providerInstanceId}）· ${modelId}`;
-    const record = this.currentRecord();
-    if (record && (record.providerInstanceId !== selection.instanceId || record.model !== selection.model)) {
-      return `当前 Provider：${label}（用于新会话）\n当前会话 ${record.code} 继续使用 ${record.providerInstanceId} / ${record.model}。`;
-    }
+    if (record) return `会话 ${record.code} 已切换至 ${label}。新会话也将使用此模型。`;
     return `当前 Provider：${label}`;
   }
 
