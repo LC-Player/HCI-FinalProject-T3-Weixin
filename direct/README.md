@@ -61,15 +61,15 @@ node direct\weixin.mjs login
 - 任务前工作区已有的未提交改动不计入本次改动。失败时给出原因与重试方式。
 - 同一项目新建会话不会覆盖旧会话；旧会话继续被跟踪并在结束时推送结果，后台旧会话的简短回复会带会话编号。
 
-## Reconnect recovery
+## 授权、去重与恢复
 
-The gateway resumes accepted WeChat messages and pending notifications from `data/direct-state.json`. Keep this file with the account data when restarting the gateway. If a launch or send on original T3 has an unknown outcome after the original bearer is unavailable, use `/status` to find the pending operation and verify it in T3 before sending a replacement. The gateway retains the original request identity. Approval, answer, and stop operations with an unknown outcome also require verification in T3.
+只有绑定的微信身份可以触发 T3 操作。网关从 `data/direct-state.json` 恢复已接收的消息和待发送的通知，重启时请保留该文件和账号数据。使用原版 T3 时，如果创建或续聊的结果未知，且原令牌已不可用，发送 `/status` 查看待核实的请求，再到 T3 确认结果。结果未知的审批、回答和停止请求也应在 T3 核实。
 
-For the extended T3 fork, opt in by adding `"t3McpIntegrationId": "weixin-bridge"` to `direct/config.json`. Choose a stable integration ID for this gateway and keep it across restarts. The gateway uses the local T3 executable to issue the integration bearer and checks request lookup before submitting an extended launch or send. Use the same T3 home as the host serving the configured MCP URL. Ordinary project, read, and control operations continue to use the existing T3 interfaces.
+使用扩展版 T3 时，可在 `direct/config.json` 加入 `"t3McpIntegrationId": "weixin-bridge"`。为该网关选择固定的集成标识，重启时继续使用。签发集成令牌的本机 T3 CLI 与提供 MCP 地址的 T3 服务需使用同一个 T3 主目录。网关在创建或续聊前检查请求查询能力。项目操作、读取和控制继续使用原有接口。
 
-After a disconnect, a WeChat notification may repeat if WeChat accepted it and the gateway lost the confirmation. Each retry preserves the same client identifier for that text chunk.
+微信已接收通知但确认丢失时，该通知可能重复。每个文本分片在重试时沿用同一个客户端标识。
 
-See the [direct gateway architecture](../docs/direct/).
+参见[直连网关架构](../docs/direct/)。
 
 审批通过 T3 本机 HTTP 线程快照读取待处理请求编号，再通过 T3 WebSocket `orchestration.dispatchCommand` 提交 `runtime-request.respond`；两种调用都使用 `t3 auth session issue` 签发的短期令牌。
 
@@ -78,7 +78,7 @@ See the [direct gateway architecture](../docs/direct/).
 离线回归覆盖消息授权与去重、命令与路径解析、多行消息保留、Provider 路由、简短续聊只返回最终回复、长任务进度、微信审批与拒绝、提问回答、停止竞态、工作区改动与差异、任务改动归属、重启恢复等场景：
 
 ```powershell
-node --test direct\policy.test.mjs direct\bridge.test.mjs
+node --test direct/*.test.mjs
 ```
 
 真实微信联调记录见[验收记录](../evidence/acceptance.md)。

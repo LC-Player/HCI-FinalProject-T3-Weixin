@@ -25,27 +25,35 @@ export function createMutationClient({
 
   function canReplayMutation(identity) {
     if (identity.mode === "stock") return Boolean(stock.find(identity.scope));
+    return matchesIntegration(identity);
+  }
+
+  function matchesIntegration(identity) {
     return identity.mode === "extended" && identity.scope === integrationScope;
   }
 
-  async function callIntegration(name, args) {
-    const credential = await integration.get();
+  async function callOnce(credentials, credential, name, args) {
     try {
       return await transport.call(credential, name, args);
     } catch (error) {
-      if (error.httpStatus === 401) integration.invalidate(credential);
+      if (error.httpStatus === 401) credentials.invalidate(credential);
       throw error;
     }
   }
 
+  async function callIntegration(name, args) {
+    return await callOnce(integration, await integration.get(), name, args);
+  }
+
   async function lookupMutation(operation, clientRequestId, identity) {
-    if (identity.mode !== "extended" || !canReplayMutation(identity)) {
+    if (!matchesIntegration(identity)) {
       throw new Error("Original T3 integration is unavailable");
     }
     const result = await callIntegration("t3_request_lookup", {
       operation, clientRequestId,
     });
-    if (!["not_found", "pending", "accepted", "rejected"].includes(result.status)) {
+    const outcomes = ["not_found", "pending", "accepted", "rejected"];
+    if (!outcomes.includes(result.status)) {
       throw new Error("T3 request lookup returned an invalid status");
     }
     return result;
@@ -65,7 +73,7 @@ export function createMutationClient({
   }
 
   async function callMutation(kind, args, identity) {
-    if (identity.mode === "extended" && canReplayMutation(identity)) {
+    if (matchesIntegration(identity)) {
       return await callIntegration(toolByOperation[kind], args);
     }
     if (identity.mode !== "stock") {
@@ -77,12 +85,7 @@ export function createMutationClient({
   async function callStockOnce(name, args, scope) {
     const credential = stock.find(scope);
     if (!credential) throw new Error("Original T3 bearer is unavailable");
-    try {
-      return await transport.call(credential, name, args);
-    } catch (error) {
-      if (error.httpStatus === 401) stock.invalidate(credential);
-      throw error;
-    }
+    return await callOnce(stock, credential, name, args);
   }
 
   return {

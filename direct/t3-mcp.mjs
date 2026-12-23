@@ -58,7 +58,6 @@ async function parseRpcResponse(response, rpcId) {
 }
 
 function extractToolResult(result, name) {
-  if (!result) throw new Error(`T3 returned no result for ${name}`);
   const text = result.content?.find(item => item.type === "text")?.text;
   if (result.isError) {
     throw new Error((text ?? `T3 rejected ${name}`).slice(0, 500));
@@ -115,6 +114,7 @@ export function createMcpTransport(url, fetchRequest) {
       const { result } = await post(credential, "tools/call", {
         name, arguments: args,
       }, session);
+      if (!result) throw new Error(`T3 returned no result for ${name}`);
       return extractToolResult(result, name);
     } catch (error) {
       credential.session = null;

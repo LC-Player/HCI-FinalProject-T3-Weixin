@@ -108,18 +108,27 @@ async function pollWeixin(account, bridge) {
 
 async function runLoop(operation, successDelay) {
   while (true) {
-    try {
-      await operation();
-      if (successDelay) await sleep(successDelay);
-    } catch (error) {
-      if (error.name === "TimeoutError" && !successDelay) continue;
-      console.error(error.message);
-      await sleep(3_000);
-    }
+    const delay = await runIteration(operation, successDelay);
+    await sleep(delay);
   }
 }
 
-async function serve() {
+async function runIteration(operation, successDelay) {
+  try {
+    await operation();
+    return successDelay;
+  } catch (error) {
+    return await loopFailure(error, successDelay);
+  }
+}
+
+function loopFailure(error, successDelay) {
+  if (!successDelay && error.name === "TimeoutError") return 0;
+  console.error(error.message);
+  return 3_000;
+}
+
+async function loadConfig() {
   const config = await load(join(here, "config.json"), {});
   if (!config.t3Executable || !config.t3McpUrl) {
     throw new Error("Set t3Executable and t3McpUrl in direct/config.json");
@@ -128,10 +137,16 @@ async function serve() {
   if (integrationId !== undefined && !isIntegrationId(integrationId)) {
     throw new Error("t3McpIntegrationId must be a nonempty integration ID");
   }
+  return { ...config, integrationId };
+}
+
+async function serve() {
+  const config = await loadConfig();
   const account = await load(accountPath, null);
   if (!account) throw new Error("Run the WeChat login command first");
   const t3 = createT3({
-    executable: config.t3Executable, mcpUrl: config.t3McpUrl, integrationId,
+    executable: config.t3Executable, mcpUrl: config.t3McpUrl,
+    integrationId: config.integrationId,
   });
   const state = normalizeState(await load(statePath, null));
   const bridge = new Bridge({

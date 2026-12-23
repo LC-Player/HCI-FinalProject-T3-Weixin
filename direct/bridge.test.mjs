@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { normalizeState } from "./bridge.mjs";
@@ -10,7 +10,12 @@ import {
 
 test("路径开头的第一条消息登记项目并原样创建线程", async () => {
   const { bridge, t3, sent } = createBridge();
-  const directory = mkdtempSync(join(tmpdir(), "wx-bridge-"));
+  const tempRoot = process.platform === "win32"
+    ? "C:\\temp"
+    : join(homedir(), "temp");
+  const projectTemp = join(tempRoot, "HCI-FinalProject-T3-Weixin");
+  mkdirSync(projectTemp, { recursive: true });
+  const directory = mkdtempSync(join(projectTemp, "wx-bridge-test-"));
   try {
     const task = `${directory} 修复登录\n  保留缩进`;
     await bridge.handleMessage(wechat(task));
@@ -24,7 +29,7 @@ test("路径开头的第一条消息登记项目并原样创建线程", async ()
     assert.equal(bridge.state.activeProjectId, project.id);
     assert.equal(Object.keys(bridge.state.threads).length, 1);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmdirSync(directory);
   }
 });
 

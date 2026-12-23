@@ -49,27 +49,59 @@ export function createThreadRecord() {
   };
 }
 
+function objectOr(value, fallback) {
+  return value && typeof value === "object" ? value : fallback;
+}
+
+function listOf(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function textOf(value) {
+  return typeof value === "string" ? value : "";
+}
+
+function restoreCursor(cursor) {
+  if (!cursor) return "";
+  return typeof cursor === "string" ? cursor : JSON.stringify(cursor);
+}
+
+function restoreSelection(state, raw) {
+  state.activeProjectId = raw.activeProjectId ?? null;
+  state.activeThreadByProject = objectOr(raw.activeThreadByProject, {});
+  state.selection.modelSelection = raw.selection?.modelSelection ?? null;
+  state.providerModels = objectOr(raw.providerModels, {});
+  state.pendingNew = Boolean(raw.pendingNew);
+  state.threadCodes = objectOr(raw.threadCodes, {});
+}
+
+function restoreThreadHistory(state, raw) {
+  const list = objectOr(raw.lastThreadList, {});
+  state.lastThreadList = {
+    projectId: list.projectId ?? null,
+    threadIds: listOf(list.threadIds),
+  };
+  state.lastChanges = objectOr(raw.lastChanges, null);
+  for (const [key, value] of Object.entries(raw.threads ?? {})) {
+    if (value?.threadId !== key) continue;
+    state.threads[key] = { ...createThreadRecord(), ...value };
+    state.threads[key].stopPending = false;
+  }
+}
+
+function restoreJournal(state, raw) {
+  state.cursor = restoreCursor(raw.cursor);
+  state.inbox = objectOr(raw.inbox, {});
+  state.outbox = listOf(raw.outbox);
+  state.seen = listOf(raw.seen).map(String);
+  state.contextToken = textOf(raw.contextToken);
+}
+
 export function normalizeState(raw) {
   const state = createEmptyState();
-  if (!raw || typeof raw !== "object") return state;
-  state.cursor = typeof raw.cursor === "string" ? raw.cursor : raw.cursor ? JSON.stringify(raw.cursor) : "";
-  state.inbox = raw.inbox ?? {};
-  state.outbox = raw.outbox ?? [];
-  state.seen = Array.isArray(raw.seen) ? raw.seen.map(String) : [];
-  state.contextToken = typeof raw.contextToken === "string" ? raw.contextToken : "";
-  state.activeProjectId = raw.activeProjectId ?? null;
-  state.activeThreadByProject = raw.activeThreadByProject && typeof raw.activeThreadByProject === "object" ? raw.activeThreadByProject : {};
-  state.selection = { modelSelection: raw.selection?.modelSelection ?? null };
-  state.providerModels = raw.providerModels && typeof raw.providerModels === "object" ? raw.providerModels : {};
-  state.pendingNew = Boolean(raw.pendingNew);
-  state.lastThreadList = raw.lastThreadList && typeof raw.lastThreadList === "object"
-    ? { projectId: raw.lastThreadList.projectId ?? null, threadIds: Array.isArray(raw.lastThreadList.threadIds) ? raw.lastThreadList.threadIds : [] }
-    : { projectId: null, threadIds: [] };
-  state.lastChanges = raw.lastChanges && typeof raw.lastChanges === "object" ? raw.lastChanges : null;
-  state.threadCodes = raw.threadCodes && typeof raw.threadCodes === "object" ? raw.threadCodes : {};
-  for (const [key, value] of Object.entries(raw.threads ?? {})) {
-    if (!value || value.threadId !== key) continue;
-    state.threads[key] = { ...createThreadRecord(), ...value, stopPending: false };
-  }
+  if (!objectOr(raw, null)) return state;
+  restoreJournal(state, raw);
+  restoreSelection(state, raw);
+  restoreThreadHistory(state, raw);
   return state;
 }

@@ -52,7 +52,9 @@ test("failed authorization checkpoint prevents routing and cursor changes",
 test("prepared operation survives failed pre-send write and restart",
   async () => {
     let blocked = true;
-    const disk = memoryState(state => blocked && Boolean(operationOf(state)?.step));
+    const disk = memoryState(
+      state => blocked && Boolean(operationOf(state)?.step),
+    );
     const first = createBridge({ save: disk.save });
     await first.bridge.handleMessage(wechat("/project Reya"));
     await assert.rejects(
@@ -137,6 +139,7 @@ test("accepted extended lookup restores a launch after restart with no replay",
     const { bridge, t3 } = first;
     const identity = { mode: "extended", scope: "weixin-bridge" };
     t3.prepareMutation = async () => identity;
+  t3.canReplayMutation = () => true;
     const launch = t3.launchThread.bind(t3);
     let result;
     t3.launchThread = async args => {
@@ -148,7 +151,8 @@ test("accepted extended lookup restores a launch after restart with no replay",
     const request = operationOf(disk.restart()).operations[0].args;
     t3.lookupMutation = async (...params) => {
       assert.deepEqual(params, ["launch", request.clientRequestId, identity]);
-      return { status: "accepted", threadId: result.threadId, runId: result.runId };
+      const { threadId, runId } = result;
+      return { status: "accepted", threadId, runId };
     };
     const second = createBridge({ t3, state: disk.restart(), save: disk.save });
     second.setNow(8_000);
@@ -230,4 +234,60 @@ test("delayed WeChat delivery permits accepting inbound and advancing cursor",
     response.resolve();
     await sending;
     assert.equal(disk.restart().outbox.length, 1);
+  });
+
+test("extended lookup replays only a missing request with the original ID",
+  async () => {
+    const disk = memoryState();
+    const first = createBridge({ save: disk.save });
+    const { bridge, t3 } = first;
+    const identity = { mode: "extended", scope: "gateway" };
+    t3.prepareMutation = async () => identity;
+    t3.canReplayMutation = () => true;
+    const launch = t3.launchThread.bind(t3);
+    const attempts = [];
+    t3.launchThread = async (args, scope) => {
+      attempts.push({ args, scope });
+      if (attempts.length === 1) throw new Error("lost before commit");
+      return await launch(args);
+    };
+    const lookups = [];
+    t3.lookupMutation = async (_operation, id) => {
+      lookups.push(id);
+      return { status: lookups.length === 1 ? "pending" : "not_found" };
+    };
+
+    await newThread(bridge);
+    const second = createBridge({ t3, state: disk.restart(), save: disk.save });
+    second.setNow(8_000);
+    await second.bridge.recoverPending();
+    assert.equal(attempts.length, 1);
+    second.setNow(12_000);
+    await second.bridge.recoverPending();
+
+    assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+    assert.deepEqual(lookups, Array(2).fill(attempts[0].args.clientRequestId));
+    assert.equal(t3.threads.size, 1);
+    assert.deepEqual(disk.restart().inbox, {});
+  });
+
+test("a successful WeChat send with a failed local dequeue can repeat",
+  async () => {
+    let failDequeue = false;
+    const disk = memoryState(state => failDequeue && !state.outbox.length);
+    const delivered = [];
+    const { bridge } = createBridge({
+      save: disk.save,
+      send: async (_text, id) => { delivered.push(id); },
+      independentDelivery: true,
+    });
+    await bridge.handleMessage(wechat("/help"));
+    failDequeue = true;
+    await assert.rejects(bridge.flushNotifications(), /write failed/);
+    assert.equal(disk.restart().outbox.length, 1);
+    failDequeue = false;
+    await bridge.flushNotifications();
+
+    assert.deepEqual(delivered, [delivered[0], delivered[0]]);
+    assert.deepEqual(disk.restart().outbox, []);
   });

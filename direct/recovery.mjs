@@ -10,7 +10,15 @@ const invoke = {
   interrupt: (t3, args) => t3.interruptThread(args),
 };
 
+function hasSendResult(result) {
+  return [result.messageId, result.runId, result.threadId].some(Boolean);
+}
+
 export class RecoveryPending extends Error {}
+
+function validateLaunch(result) {
+  if (!result?.threadId) throw new RecoveryPending("Missing T3 thread ID");
+}
 
 export class Recovery {
   constructor(t3, save) {
@@ -88,36 +96,37 @@ export class Recovery {
     const { kind, args } = operation;
     let result;
     try {
-      result = await this.t3.lookupMutation(kind, args.clientRequestId, identity);
+      result = await this.t3.lookupMutation(
+        kind, args.clientRequestId, identity,
+      );
     } catch (error) {
       throw new RecoveryPending(error.message);
     }
-    switch (result.status) {
-      case "accepted":
-        return this.validate(operation, result);
-      case "rejected":
-        return { rejected: true };
-      case "not_found":
-        return await this.call(operation, identity);
-      default:
-        throw new RecoveryPending("T3 request is pending");
-    }
+    return await this.applyLookup(operation, identity, result);
+  }
+
+  async applyLookup(operation, identity, result) {
+    if (result.status === "accepted") return this.validate(operation, result);
+    if (result.status === "rejected") return { rejected: true };
+    return await this.recoverMissing(operation, identity, result.status);
+  }
+
+  async recoverMissing(operation, identity, status) {
+    if (status !== "not_found") throw new RecoveryPending("T3 request pending");
+    return await this.call(operation, identity);
   }
 
   validate({ kind, args }, result) {
-    if (kind === "launch" && !result?.threadId) {
-      throw new RecoveryPending("Missing T3 thread identifier");
-    }
+    if (kind === "launch") validateLaunch(result);
     if (kind === "send") this.validateSend(args, result);
     return result;
   }
 
   validateSend(args, result) {
-    if (!result?.messageId && !result?.runId && !result?.threadId) {
+    if (!hasSendResult(result ?? {})) {
       throw new RecoveryPending("Missing T3 send result");
     }
-    if (result.threadId && result.threadId !== args.threadId) {
-      throw new RecoveryPending("T3 returned a different thread");
-    }
+    if ([undefined, args.threadId].includes(result.threadId)) return;
+    throw new RecoveryPending("T3 returned a different thread");
   }
 }

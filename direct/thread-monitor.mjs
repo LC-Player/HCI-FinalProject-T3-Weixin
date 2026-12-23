@@ -4,9 +4,13 @@ import { isTerminal, phaseOf } from "./policy.mjs";
 const PROGRESS_NOTICE_DELAY_MS = 30_000;
 
 function activeAt(record, now) {
-  if (!record.recipient || record.status === "idle") return false;
-  if (isTerminal(record.status)) return false;
-  return (record.nextPollAt ?? 0) <= now;
+  if (!record.recipient) return false;
+  if (isQuiescent(record.status)) return false;
+  return record.nextPollAt <= now;
+}
+
+function isQuiescent(status) {
+  return status === "idle" || isTerminal(status);
 }
 
 function observeActivity(record, thread, items) {
@@ -24,12 +28,25 @@ function observeActivity(record, thread, items) {
   record.latestRunId = thread.latestRunId ?? record.latestRunId;
 }
 
+function isWaiting(status, pendingCount) {
+  return pendingCount > 0 || status === "waiting";
+}
+
 function shouldInspect(record, pendingCount, items) {
   if (!record.pendingKey || record.lastPendingCount !== pendingCount) {
     return true;
   }
   return items.some(item => item.status === "waiting" &&
     ["approval_request", "user_input_request"].includes(item.type));
+}
+
+function noticeRunKey(record, thread) {
+  return record.latestRunId || thread.activeRunId || "";
+}
+
+function formatProgressNotice(record) {
+  const status = record.status === "running" ? "执行中" : "排队中";
+  return `会话 ${record.code} ${status}（项目 ${record.projectTitle}）`;
 }
 
 export const threadMonitor = {
@@ -62,7 +79,7 @@ export const threadMonitor = {
       maxCharsPerItem: 6_000,
     });
     const { thread, items = [] } = read;
-    if (!thread) throw new Error("T3 \u672a\u8fd4\u56de\u7ebf\u7a0b\u4fe1\u606f\u3002");
+    if (!thread) throw new Error("T3 未返回线程信息。");
     observeActivity(record, thread, items);
     await this.queueActivityNotice(record, thread, items);
     await this.save();
@@ -75,7 +92,7 @@ export const threadMonitor = {
       await this.queueTerminalNotice(record, thread, items);
       return;
     }
-    if (pendingCount > 0 || status === "waiting") {
+    if (isWaiting(status, pendingCount)) {
       await this.queueWaitingNotice(record, pendingCount, items);
       return;
     }
@@ -83,7 +100,7 @@ export const threadMonitor = {
   },
 
   async queueTerminalNotice(record, thread, items) {
-    const runKey = record.latestRunId || thread.activeRunId || "";
+    const runKey = noticeRunKey(record, thread);
     const terminalKey = `${runKey}:${record.status}`;
     if (record.notifiedTerminal === terminalKey) return;
     this.outbox.enqueue(await this.buildTerminalNotice(record, thread, items));
@@ -98,29 +115,34 @@ export const threadMonitor = {
   async queueWaitingNotice(record, count, items) {
     if (!shouldInspect(record, count, items)) return;
     const pending = await this.inspectPending(record, items);
-    if (pending && record.pendingKey !== pending.key) {
-      this.outbox.enqueue(pending.text);
-      record.pendingKey = pending.key;
-      record.notifiedRunId = record.latestRunId;
-      record.notifiedPhase = "waiting";
-      record.progressNotified = true;
-    }
+    this.applyWaitingNotice(record, pending);
     record.lastPendingCount = count;
   },
 
+  applyWaitingNotice(record, pending) {
+    if (!pending || record.pendingKey === pending.key) return;
+    this.outbox.enqueue(pending.text);
+    record.pendingKey = pending.key;
+    record.notifiedRunId = record.latestRunId;
+    record.notifiedPhase = "waiting";
+    record.progressNotified = true;
+  },
+
   queueProgressNotice(record) {
-    if (record.pendingKey) {
-      record.pendingKey = null;
-      record.progressNotified = false;
-      record.runStartedAt = this.now();
-    }
+    this.clearPendingNotice(record);
     record.lastPendingCount = 0;
     record.runStartedAt ||= record.createdAt || this.now();
     if (this.shouldNotifyProgress(record)) {
-      const status = record.status === "running" ? "\u6267\u884c\u4e2d" : "\u6392\u961f\u4e2d";
-      this.outbox.enqueue(`\u4f1a\u8bdd ${record.code} ${status}\uff08\u9879\u76ee ${record.projectTitle}\uff09`);
+      this.outbox.enqueue(formatProgressNotice(record));
       record.progressNotified = true;
     }
+  },
+
+  clearPendingNotice(record) {
+    if (!record.pendingKey) return;
+    record.pendingKey = null;
+    record.progressNotified = false;
+    record.runStartedAt = this.now();
   },
 
   shouldNotifyProgress(record) {
@@ -134,7 +156,8 @@ export const threadMonitor = {
   async handlePollError(id, error) {
     const record = this.state.threads[id];
     record.pollErrors = (record.pollErrors ?? 0) + 1;
-    const delay = Math.min(30_000, 1_500 * 2 ** Math.min(record.pollErrors - 1, 5));
+    const attempt = Math.min(record.pollErrors - 1, 5);
+    const delay = Math.min(30_000, 1_500 * 2 ** attempt);
     record.nextPollAt = this.now() + delay;
     this.log.error?.(`T3 thread ${record.code}: ${error.message}`);
     if (record.pollErrors >= 3 && !record.pollErrorNotified) {

@@ -14,10 +14,8 @@ export class Outbox {
   enqueue(text) {
     if (!text) return;
     const chunks = this.chunked ? splitMessage(text) : [text];
-    const queue = this.store.state.outbox;
-    for (const chunk of chunks) {
-      queue.push({ id: randomUUID(), text: chunk });
-    }
+    const entries = chunks.map(text => ({ id: randomUUID(), text }));
+    this.store.state.outbox.push(...entries);
   }
 
   flush() {

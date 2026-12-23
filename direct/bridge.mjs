@@ -51,14 +51,25 @@ const finalizers = {
   stop: "completeStop",
 };
 
+function hasExtendedIdentity(intent, t3) {
+  const identity = intent.plan?.step?.identity;
+  if (identity?.mode !== "extended") return false;
+  return t3.canReplayMutation(identity);
+}
+
+function readyToRecover(intent, now, t3) {
+  if ((intent.retryAt ?? 0) > now) return false;
+  if (!intent.unknown) return true;
+  return hasExtendedIdentity(intent, t3);
+}
+
 function unknownNotice(intent) {
   const { plan, id } = intent;
   const { kind, args } = plan.operations[plan.index];
   const target = args.threadId ?? args.projectId ?? args.root;
   const request = args.clientRequestId ?? args.requestId ?? `wx-${id}`;
   const suffix = target ? ` (${target})` : "";
-  return `T3 ${kind} ${request}${suffix}: `
-    + "\u{8bf7}\u{5728} T3 \u{6838}\u{5b9e}\u{6b64}\u{64cd}\u{4f5c}\u{7684}\u{7ed3}\u{679c}\u{3002}";
+  return `T3 ${kind} ${request}${suffix}。请在 T3 核实此操作的结果。`;
 }
 
 export class Bridge {
@@ -89,12 +100,26 @@ export class Bridge {
     );
     if (!id) return false;
     const key = `wx-${id}`;
-    this.state.inbox[key] ??= { id, text: textOfWeixin(message) };
+    const existing = this.state.inbox[key];
+    if (existing) return await this.handleRedelivery(key, existing);
+    const intent = await this.saveInbound(key, id, message);
+    await this.processIntent(key, intent);
+    return true;
+  }
+
+  async saveInbound(key, id, message) {
+    const intent = { id, text: textOfWeixin(message) };
+    this.state.inbox[key] = intent;
     if (message.context_token) this.state.contextToken = message.context_token;
     await this.save();
-    const intent = this.state.inbox[key];
-    if (!intent.unknown) await this.processIntent(key, intent);
-    return true;
+    return intent;
+  }
+
+  async handleRedelivery(key, intent) {
+    if (readyToRecover(intent, this.now(), this.t3)) {
+      await this.processIntent(key, intent);
+    }
+    return false;
   }
 
   async advanceCursor(cursor) {
@@ -128,25 +153,18 @@ export class Bridge {
       await this.deferIntent(intent);
       return;
     }
-    await this.finishIntent(key, intent, `\u64cd\u4f5c\u5931\u8d25\uff1a${error.message}`);
+    await this.finishIntent(key, intent, `操作失败：${error.message}`);
   }
 
   async deferIntent(intent) {
     const identity = intent.plan.step.identity;
-    if (this.canRetry(identity)) {
+    if (this.t3.canReplayMutation?.(identity)) {
       intent.retryAt = this.now() + 3_000;
     } else if (!intent.unknown) {
       intent.unknown = true;
       this.outbox.enqueue(unknownNotice(intent));
     }
     await this.save();
-  }
-
-  canRetry(identity) {
-    if (identity.mode === "extended") {
-      return this.t3.canReplayMutation?.(identity) ?? true;
-    }
-    return this.t3.canReplayMutation?.(identity) ?? false;
   }
 
   async finishIntent(key, intent, reply) {
@@ -164,7 +182,7 @@ export class Bridge {
   async resumePending() {
     const now = this.now();
     for (const [key, intent] of Object.entries(this.state.inbox)) {
-      if (!intent.unknown && (intent.retryAt ?? 0) <= now) {
+      if (readyToRecover(intent, now, this.t3)) {
         await this.processIntent(key, intent);
       }
     }
@@ -217,20 +235,24 @@ export class Bridge {
   }
 
   async completePlan(plan) {
-    if (plan.result?.rejected) return "T3 \u5df2\u62d2\u7edd\u6b64\u64cd\u4f5c\u3002";
+    if (plan.result?.rejected) return "T3 已拒绝此操作。";
     const finalize = finalizers[plan.purpose];
     return finalize ? await this[finalize](plan) : plan.context.reply;
   }
 
   async routeIntent(intent) {
-    if (!intent.text) return "\u8bf7\u53d1\u9001\u6587\u5b57\u6d88\u606f\u3002";
+    if (!intent.text) return "请发送文字消息。";
     return await this.routeText(intent.text, intent);
   }
 
   async routeText(text, meta) {
     const command = parseCommand(text);
     if (!command) return await this.handlePlainMessage(text, meta);
-    if (!command.known) return `\u672a\u77e5\u547d\u4ee4 /${command.name}\u3002\n${HELP_TEXT}`;
+    return await this.routeCommand(command, meta);
+  }
+
+  async routeCommand(command, meta) {
+    if (!command.known) return `未知命令 /${command.name}。\n${HELP_TEXT}`;
     const handler = routedCommands[command.name];
     if (!handler) return HELP_TEXT;
     return await this[handler](command.arg, meta);
