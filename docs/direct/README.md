@@ -19,7 +19,7 @@ flowchart LR
 ## Incoming connections
 
 - WeChat supplies messages and a continuation cursor. The gateway records authorized messages before submitting T3 operations and advances the cursor only after it can recover every accepted message from local state.
-- T3 supplies operation results and thread activity. The gateway records the outcome and corresponding activity state before acknowledging a result locally. Pending notifications and the activity they describe are saved together.
+- T3 supplies operation results and thread activity. A verified launch or send records the submission, its acceptance notice, and the thread to monitor in the same checkpoint. Activity notices follow acceptance through the same delivery queue. Exact queue status appears once for the run, either in the acceptance notice or when polling first confirms that status. Activity status and its pending notices are saved together.
 - The local workspace supplies change snapshots and diffs for the selected T3 project.
 
 ## Outgoing connections

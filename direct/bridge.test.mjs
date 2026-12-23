@@ -25,7 +25,8 @@ test("路径开头的第一条消息登记项目并原样创建线程", async ()
     assert.equal(launch.message, "修复登录\n  保留缩进");
     assert.equal(launch.runtimeMode, "approval-required");
     assert.deepEqual(launch.modelSelection, { instanceId: "claudeAgent", model: "claude-opus-5-5" });
-    assert.equal(sent.length, 0);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /会话 000001 已受理$/);
     assert.equal(bridge.state.activeProjectId, project.id);
     assert.equal(Object.keys(bridge.state.threads).length, 1);
   } finally {
@@ -42,8 +43,9 @@ test("存在当前会话时普通消息直接续聊，无需命令", async () =>
   const send = t3.calls.find(call => call[0] === "send")[1];
   assert.equal(send.threadId, threadId);
   assert.equal(send.message, "请说明修改了哪些行\n第二行");
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 3);
   assert.match(sent[0], /当前项目：Reya/);
+  assert.deepEqual(sent.slice(1), Array(2).fill("会话 000001 已受理"));
 });
 
 test("同一消息 ID 重放只处理一次", async () => {
@@ -163,7 +165,7 @@ test("等待提问时微信回复直接回答问题", async () => {
   assert.equal(sent.at(-1), "你选择了蓝色。");
 });
 
-test("简短续聊只返回一条最终回复，不发送受理与执行中消息", async () => {
+test("简短续聊发出受理回执和最终回复", async () => {
   const { bridge, t3, state, sent, setNow } = createBridge();
   await bridge.handleMessage(wechat("/project Reya"));
   await bridge.handleMessage(wechat("/new 先完成一轮"));
@@ -173,15 +175,16 @@ test("简短续聊只返回一条最终回复，不发送受理与执行中消�
   await bridge.pollThreads();
   const before = sent.length;
   await bridge.handleMessage(wechat("你好"));
-  assert.equal(sent.length, before);
+  assert.equal(sent.length, before + 1);
+  assert.match(sent.at(-1), /会话 000001 已受理$/);
   setThreadActive(t3, threadId, { status: "running" });
   setNow(10_000);
   await bridge.pollThreads();
-  assert.equal(sent.length, before);
+  assert.equal(sent.length, before + 1);
   thread.items.push({ position: t3.nextPosition(thread), type: "assistant_message", status: "completed", text: "你好，需要我做什么？", runId: thread.latestRunId });
   setThreadActive(t3, threadId, { status: "completed" });
   await bridge.pollThreads();
-  assert.equal(sent.length, before + 1);
+  assert.equal(sent.length, before + 2);
   assert.equal(sent.at(-1), "你好，需要我做什么？");
 });
 
