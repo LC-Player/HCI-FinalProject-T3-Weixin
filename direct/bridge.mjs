@@ -35,7 +35,18 @@ import {
 
 import { spokenControl } from "./voice.mjs";
 
-const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。";
+const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。\n⑤ 设置工具调用权限（新会话生效）\n⑥ 终止当前会话（保留历史）";
+
+const MODES = [
+  { id: "approval-required", label: "需要审批" },
+  { id: "auto-accept-edits", label: "自动接受编辑" },
+  { id: "auto", label: "自动模式" },
+  { id: "full-access", label: "完全访问" },
+];
+
+function modeFor(state, key) {
+  return MODES.find(mode => mode.id === state.permissions[key]) ?? MODES[0];
+}
 
 export const HELP_TEXT = [
   MENU,
@@ -49,6 +60,7 @@ export const HELP_TEXT = [
   "/status：查看当前会话状态与 T3 入口。",
   "/approve [序号|all]：批准当前会话的等待审批项。",
   "/reject [序号] [原因]：拒绝当前会话的等待审批项。",
+  "/permissions：设置当前项目和服务商的新会话权限。",
   "/stop：停止当前会话的运行中任务。",
   "/changes：查看项目工作区的文件改动。",
   "/diff <序号或路径> [页码]：查看文件改动内容。",
@@ -76,6 +88,7 @@ export function createEmptyState() {
     activeThreadByProject: {},
     threads: {},
     selection: { modelSelection: null },
+    permissions: {},
     providerModels: {},
     pendingNew: false,
     lastThreadList: { projectId: null, threadIds: [] },
@@ -125,6 +138,7 @@ export function normalizeState(raw) {
   state.activeProjectId = raw.activeProjectId ?? null;
   state.activeThreadByProject = raw.activeThreadByProject && typeof raw.activeThreadByProject === "object" ? raw.activeThreadByProject : {};
   state.selection = { modelSelection: raw.selection?.modelSelection ?? null };
+  if (raw.permissions && typeof raw.permissions === "object") state.permissions = { ...raw.permissions };
   state.providerModels = raw.providerModels && typeof raw.providerModels === "object" ? raw.providerModels : {};
   state.pendingNew = Boolean(raw.pendingNew);
   state.lastThreadList = raw.lastThreadList && typeof raw.lastThreadList === "object"
@@ -216,6 +230,7 @@ export class Bridge {
       case "status": return await this.cmdStatus();
       case "approve": return await this.cmdApprove(command.arg);
       case "reject": return await this.cmdReject(command.arg);
+      case "permissions": return this.offerPermissions();
       case "stop": return await this.cmdStop(meta);
       case "changes": return await this.cmdChanges(command.arg);
       case "diff": return await this.cmdDiff(command.arg);
@@ -235,9 +250,33 @@ export class Bridge {
       "两分钟内说“选第一个”等，或说“取消”。"].join("\n");
   }
 
+  async offerPermissions() {
+    if (!this.state.activeProjectId) return "请先说“选择项目”，选好后再说“设置工具调用权限”。";
+    const project = await this.getProjectById(this.state.activeProjectId);
+    const selection = this.state.selection.modelSelection ?? await this.resolveDefaultModel(project);
+    const provider = enabledProviders(await this.t3.capabilities()).find(p => p.providerInstanceId === selection.instanceId);
+    if (!provider) return "当前服务商不可用，请先说“设置模型”。";
+    const key = JSON.stringify([project.id, selection.instanceId]);
+    const scope = project.title + " · " + selection.instanceId;
+    const choices = MODES.filter(mode => !provider.runtimeModes?.length || provider.runtimeModes.includes(mode.id));
+    return this.offer("permissions", `${scope} · 新会话权限：${modeFor(this.state, key).label}\n已有会话保持原权限。请选择：`, choices, { key, scope });
+  }
+
+  async savePermission({ key, scope }, mode) {
+    this.state.permissions[key] = mode.id;
+    await this.save();
+    return `${scope} · 已保存“${mode.label}”。仅对今后新建的会话生效，已有会话保持原权限。`;
+  }
+
   async handleControl(control, previous, meta) {
     const { action, index } = control;
     const dialog = previous?.until > this.now() ? previous : null;
+    if (action === "stop") return this.cmdStop(meta);
+    if (action === "permissions") return this.offerPermissions();
+    if (action === "confirmMode") {
+      if (dialog?.action !== "confirmMode" || dialog.mode.label !== control.label) return "确认无效或已过期，请重新设置工具调用权限。";
+      return this.savePermission(dialog, dialog.mode);
+    }
     if (action === "create") return this.promptCreate();
     if (action === "menu") return MENU;
     if (action === "cancel") {
@@ -266,6 +305,13 @@ export class Bridge {
       if (!choice) {
         this.dialog = dialog;
         return "请说“选第一个”等，编号范围为 1 到 " + dialog.choices.length + "。";
+      }
+      if (dialog.action === "permissions") {
+        if (choice.id === "approval-required") return this.savePermission(dialog, choice);
+        this.dialog = { action: "confirmMode", mode: choice, decision: choice.label,
+          key: dialog.key, scope: dialog.scope, until: this.now() + 60_000 };
+        const risk = choice.id === "auto-accept-edits" ? "文件编辑可能无需审批。" : "可能无需审批就能修改文件或执行命令。";
+        return `${dialog.scope} · ${choice.label}\n${risk}设置会保留并用于今后的新会话。\n一分钟内说“确认${choice.label}”，或说“取消”。`;
       }
       if (dialog.action === "provider") return this.offer("model", choice.label + " · 选择模型", choice.models, { provider: choice.id });
       if (dialog.action === "model") return this.cmdProvider(dialog.provider + " " + choice.id, true);
@@ -459,13 +505,14 @@ export class Bridge {
       await this.save();
     }
     const selection = this.state.selection.modelSelection;
+    const mode = modeFor(this.state, JSON.stringify([project.id, selection.instanceId]));
     const baselineChanges = await this.captureBaseline(project.workspaceRoot);
     const result = await this.t3.launchThread({
       projectId: project.id,
       title: titleFromText(task),
       message: task,
       modelSelection: { instanceId: selection.instanceId, model: selection.model },
-      runtimeMode: "approval-required",
+      runtimeMode: mode.id,
       clientRequestId: `wx-${meta.id}`,
     });
     if (!result.threadId) throw new Error("T3 未返回线程 ID。");
@@ -480,6 +527,7 @@ export class Bridge {
       projectPath: project.workspaceRoot ?? "",
       title: titleFromText(task),
       link: result.link ?? "",
+      runtimeMode: mode.id,
       providerInstanceId: result.modelSelection?.instanceId ?? selection.instanceId,
       model: result.modelSelection?.model ?? selection.model,
       status: result.status ?? "preparing",
@@ -826,6 +874,8 @@ export class Bridge {
       `模型：${[thread?.providerInstanceId ?? record.providerInstanceId, thread?.model ?? record.model].filter(Boolean).join(" / ")}`,
       `标题：${thread?.title ?? record.title}`,
     ];
+    const runtimeMode = thread?.runtimeMode ?? record.runtimeMode;
+    if (runtimeMode) lines.push("工具调用权限：" + (MODES.find(m => m.id === runtimeMode)?.label ?? runtimeMode));
     let linkShown = false;
     if (pendingNotice) {
       lines.push("", pendingNotice.text);

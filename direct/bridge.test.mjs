@@ -665,3 +665,68 @@ test("/create 可取消，超时路径不会被当成任务", async () => {
   assert.equal(t3.projects.length, 2);
   assert.equal(t3.calls.length, 0);
 });
+
+test("权限按项目和服务商保存，重启后仅对新会话生效", async () => {
+  const { bridge, state, t3, sent } = createBridge();
+  await bridge.handleMessage(wechat("/project Reya"));
+  await bridge.handleMessage(voice("新建绘画，检查绘画工具"));
+  const first = [...t3.threads.values()][0];
+  assert.equal(first.items[0].text, "检查绘画工具");
+  await bridge.handleMessage(voice("设置工具调用权限。"));
+  assert.match(sent.at(-1), /4\. 完全访问/);
+  await bridge.handleMessage(voice("选第四个"));
+  assert.match(sent.at(-1), /确认完全访问/);
+  assert.deepEqual(state.permissions, {});
+  await bridge.handleMessage(voice("确认完全访问。"));
+  assert.equal(first.runtimeMode, "approval-required");
+  const resumed = createBridge({ state: normalizeState(clone(state)), t3 });
+  for (const text of ["新建会话，检查", "/project Notes", "/new 检查", "/project Reya", "/provider opencode", "/new 检查"]) {
+    await resumed.bridge.handleMessage(wechat(text));
+  }
+  assert.deepEqual([...t3.threads.values()].map(t => t.runtimeMode),
+    ["approval-required", "full-access", "approval-required", "approval-required"]);
+});
+
+test("权限菜单过滤不支持的选项，超时、取消及确认词不匹配均不放宽权限", async () => {
+  const { bridge, state, sent, t3, setNow } = createBridge();
+  const caps = await t3.capabilities();
+  caps.providers[1].runtimeModes = ["approval-required", "auto"];
+  t3.capabilities = async () => caps;
+  const say = text => bridge.handleMessage(wechat(text));
+  await say("/project Reya");
+  for (const action of ["取消", "确认完全访问", "超时"]) {
+    await say("/permissions");
+    assert.match(sent.at(-1), /2\. 自动模式/);
+    assert.doesNotMatch(sent.at(-1), /完全访问/);
+    await say("选第二个");
+    if (action === "超时") setNow(62000);
+    else await say(action);
+    await say("确认自动模式");
+    assert.deepEqual(state.permissions, {});
+  }
+  await say("设置工具调用权限");
+  await say("选第二个");
+  await say("确认自动模式");
+  assert.deepEqual(Object.values(state.permissions), ["auto"]);
+  await say("设置工具调用权限");
+  await say("选第一个");
+  assert.deepEqual(Object.values(state.permissions), ["approval-required"]);
+});
+
+test("语音中止当前绘画和文字终止当前会话均复用停止流程，保留线程", async () => {
+  const { bridge, t3, sent } = createBridge();
+  await bridge.handleMessage(wechat("/project Reya"));
+  await bridge.handleMessage(wechat("新建绘画板组件"));
+  const [thread] = t3.threads.values();
+  assert.equal(thread.items[0].text, "新建绘画板组件");
+  t3.interruptThread = async args => {
+    assert.equal(args.threadId, thread.threadId);
+    assert.equal(args.stop, true);
+    setThreadActive(t3, thread.threadId, { status: "interrupted" });
+  };
+  await bridge.handleMessage(voice("中止当前绘画。"));
+  assert.match(sent.at(-1), /已停止/);
+  await bridge.handleMessage(wechat("终止当前会话"));
+  assert.match(sent.at(-1), /当前未在运行/);
+  assert.equal(bridge.currentRecord().threadId, thread.threadId);
+});

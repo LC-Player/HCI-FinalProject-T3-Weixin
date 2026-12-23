@@ -163,7 +163,7 @@ T3 线程状态包括 `preparing`、`starting`、`queued`、`running`、`waiting
 
 ## 权限与审批流
 
-新线程使用 `approval-required` 权限模式创建。提问通过外部 MCP `t3_pending_request respond` 回答，审批通过 T3 本机 WebSocket 命令提交，两类等待都在微信内完成。
+新线程默认使用 `approval-required`。用户可通过“设置工具调用权限”调整当前项目和服务商的新线程权限。放宽权限需二次确认，设置保存到本地，不改变已有线程。提问通过外部 MCP `t3_pending_request respond` 回答，审批通过 T3 本机 WebSocket 命令提交，两类等待都在微信内完成。
 
 - 提问等待：微信推送问题、选项与回复方式；单问题直接回复答案，多问题按行对应；网关调用 `t3_pending_request respond` 提交答案。
 - 审批等待：网关从活动项提取事项说明，并从线程快照 `runtimeRequests` 读取待处理请求编号；微信推送按序号排列的审批清单。用户发送 `/approve [序号|all]` 或 `/reject [序号] [原因]`，网关以 `runtime-request.respond` 提交 `accept` 或 `decline`。
