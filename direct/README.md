@@ -61,9 +61,15 @@ node direct\weixin.mjs login
 - 任务前工作区已有的未提交改动不计入本次改动。失败时给出原因与重试方式。
 - 同一项目新建会话不会覆盖旧会话；旧会话继续被跟踪并在结束时推送结果，后台旧会话的简短回复会带会话编号。
 
-## 授权、去重与恢复
+## Reconnect recovery
 
-绑定时返回的 `ilink_user_id` 作为唯一授权身份，其他微信身份的消息不会触发 T3 操作。`message_id` 与长轮询游标保存在 `data/direct-state.json`，重启后沿用；T3 创建与发送请求携带由消息 ID 生成的 `clientRequestId`。网关重启后会对未结束的会话重新查询 T3 状态并恢复通知。
+The gateway resumes accepted WeChat messages and pending notifications from `data/direct-state.json`. Keep this file with the account data when restarting the gateway. If a launch or send on original T3 has an unknown outcome after the original bearer is unavailable, use `/status` to find the pending operation and verify it in T3 before sending a replacement. The gateway retains the original request identity. Approval, answer, and stop operations with an unknown outcome also require verification in T3.
+
+For the extended T3 fork, opt in by adding `"t3McpIntegrationId": "weixin-bridge"` to `direct/config.json`. Choose a stable integration ID for this gateway and keep it across restarts. The gateway uses the local T3 executable to issue the integration bearer and checks request lookup before submitting an extended launch or send. Use the same T3 home as the host serving the configured MCP URL. Ordinary project, read, and control operations continue to use the existing T3 interfaces.
+
+After a disconnect, a WeChat notification may repeat if WeChat accepted it and the gateway lost the confirmation. Each retry preserves the same client identifier for that text chunk.
+
+See the [direct gateway architecture](../docs/direct/).
 
 审批通过 T3 本机 HTTP 线程快照读取待处理请求编号，再通过 T3 WebSocket `orchestration.dispatchCommand` 提交 `runtime-request.respond`；两种调用都使用 `t3 auth session issue` 签发的短期令牌。
 
