@@ -29,7 +29,7 @@ flowchart LR
 1. 按[运行说明](direct/README.md)配置 `direct/config.json`（macOS 可参考 `direct/config.macos.example.json`）。
 2. 执行 `npm install --prefix weixin-runtime --no-save --no-package-lock qrcode@1.5.4` 安装二维码依赖。
 3. 执行 `node direct/weixin.mjs check` 检查 T3 配置，再执行 `node direct/weixin.mjs login`，用微信 ClawBot 扫码绑定。
-4. Windows 执行 `& .\direct\start.ps1`，macOS 执行 `./direct/start.sh`。在 ClawBot 私聊发送 `/project <名称或本机路径>` 选择项目，再直接发送任务；也可在消息开头写本机路径，例如 `C:\projects\Reya 修复登录校验` 或 `/Users/you/projects/Reya 修复登录校验`。
+4. Windows 执行 `& .\direct\start.ps1`，macOS 执行 `./direct/start.sh`。在 ClawBot 私聊说“菜单”，按[语音操作说明](direct/README.md#语音操作)选择项目、模型并新建会话。也可以发送 `/project <名称或本机路径>` 选择项目，再直接发送任务；也可在消息开头写本机路径，例如 `C:\projects\Reya 修复登录校验` 或 `/Users/you/projects/Reya 修复登录校验`。
 
 详细命令、权限流和工作区查看方式见[运行说明](direct/README.md)。
 

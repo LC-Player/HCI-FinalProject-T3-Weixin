@@ -574,3 +574,59 @@ test("同一线程续聊完成后只汇报最新一轮", async () => {
   assert.match(notice, /第二轮回复/);
   assert.doesNotMatch(notice, /第一轮回复/);
 });
+
+function voice(text) {
+  return wechat("", { item_list: [{ type: 3, voice_item: { text } }] });
+}
+
+test("微信语音按项目、服务商和模型编号新建会话", async () => {
+  const { bridge, t3, sent } = createBridge();
+  for (const phrase of ["选择项目。", "选第二个。", "设置模型", "选第1个", "选二", "新建会话。", "解释入口函数。"]) {
+    await bridge.handleMessage(voice(phrase));
+  }
+  const launch = t3.calls.find(c => c[0] === "launch")?.[1];
+  assert.equal(launch?.projectId, "p-notes", sent.join("\n"));
+  assert.deepEqual(launch.modelSelection, { instanceId: "claudeAgent", model: "claude-haiku-5-5" });
+  assert.equal(launch.message, "解释入口函数。");
+});
+
+test("语音转写缺失、过期选择和取消不会启动任务", async () => {
+  const { bridge, sent, setNow, t3 } = createBridge();
+  await bridge.handleMessage(voice(undefined));
+  assert.match(sent.at(-1), /语音输入/);
+  await bridge.handleMessage(voice("新建会话，检查测试"));
+  setNow(150000);
+  await bridge.handleMessage(voice("选第一个"));
+  assert.match(sent.at(-1), /没有有效列表/);
+  await bridge.handleMessage(voice("选择项目"));
+  await bridge.handleMessage(voice("取消"));
+  await bridge.handleMessage(voice("选第一个"));
+  assert.equal(t3.calls.length, 0);
+});
+
+for (const [word, decision] of [["批准", "accept"], ["拒绝", "decline"]]) {
+  test("语音" + word + "只处理有效期内核对过的请求", async () => {
+    const { bridge, t3, state, setNow } = createBridge();
+    const say = text => bridge.handleMessage(voice(text));
+    await say("新建会话，运行测试");
+    await say("选第一个");
+    const threadId = Object.keys(state.threads)[0];
+    const requests = ids => t3.runtimeRequests.set(threadId, ids.map(id => ({ id, kind: "command" })));
+    const decisions = () => t3.calls.filter(c => c[0] === "approval").map(c => c[1]);
+    requests(["a", "b"]);
+    await say(word);
+    await say("确认" + word);
+    await say(word + "第一项");
+    requests(["b"]);
+    await say("确认" + word);
+    await say(word);
+    setNow(65000);
+    await say("确认" + word);
+    await say("/approve all");
+    assert.deepEqual(decisions(), []);
+    await say(word);
+    requests(["c", "b"]);
+    await say("确认" + word + "。");
+    assert.deepEqual(decisions(), [{ threadId, requestId: "b", decision }]);
+  });
+}

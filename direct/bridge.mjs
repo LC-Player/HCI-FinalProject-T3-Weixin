@@ -33,7 +33,12 @@ import {
   truncateMiddle,
 } from "./policy.mjs";
 
+import { spokenControl } from "./voice.mjs";
+
+const MENU = "可以直接说或发文字\n① 选择项目\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。";
+
 export const HELP_TEXT = [
+  MENU,
   "直接发送消息：续聊当前会话；当前项目没有会话时创建新会话。",
   "/project [名称或路径]：查看或选择项目；提供本机目录路径时会自动登记到 T3。",
   "/new [任务]：在当前项目开始新会话；不带任务时等待下一条消息作为任务。",
@@ -156,10 +161,10 @@ export class Bridge {
     const text = textOfWeixin(message);
     let reply;
     if (!text) {
-      reply = "仅支持文本消息。";
+      reply = "未收到可用文字。请用微信键盘语音输入，发送“菜单”查看说法。";
     } else {
       try {
-        reply = await this.routeText(text, { id, sender: message.from_user_id });
+        reply = await this.routeText(text, { id, sender: message.from_user_id, voice: message.item_list?.some(item => item.type === 3) });
       } catch (error) {
         reply = `操作失败：${error.message}`;
       }
@@ -177,7 +182,16 @@ export class Bridge {
   }
 
   async routeText(text, meta) {
+    const previous = this.dialog;
+    this.dialog = null;
+    const control = spokenControl(text);
+    if (control) return this.handleControl(control, previous, meta);
     const command = parseCommand(text);
+    if (meta?.voice && command) return "语音请使用中文说法，发送“菜单”查看。";
+    if (!command && previous?.until > this.now()) {
+      this.dialog = previous;
+      return previous.choices ? "请说“选第一个”等，或说“取消”。" : "请说“确认" + previous.decision + "”，或说“取消”。";
+    }
     if (!command) return await this.handlePlainMessage(text, meta);
     if (!command.known) return `未知命令 /${command.name}。\n${HELP_TEXT}`;
     switch (command.name) {
@@ -195,6 +209,67 @@ export class Bridge {
       case "diff": return await this.cmdDiff(command.arg);
       default: return HELP_TEXT;
     }
+  }
+
+  offer(action, title, choices, extra = {}) {
+    if (!choices.length) return "暂无可选项，请检查 T3 配置。";
+    this.dialog = { action, choices, ...extra, until: this.now() + 120_000 };
+    return [title, ...choices.map((item, i) => (i + 1) + ". " + item.label),
+      "两分钟内说“选第一个”等，或说“取消”。"].join("\n");
+  }
+
+  async handleControl(control, previous, meta) {
+    const { action, index } = control;
+    const dialog = previous?.until > this.now() ? previous : null;
+    if (action === "menu") return MENU;
+    if (action === "cancel") {
+      this.state.pendingNew = false;
+      await this.save();
+      return "已退出选择或确认。正在运行的任务不受影响。";
+    }
+    if (action === "project" || (action === "new" && !this.state.activeProjectId)) {
+      const projects = await this.t3.projectList();
+      if (!projects.length) return this.noProjectPrompt();
+      return this.offer("project", "选择项目", projects.map(p => ({
+        id: p.id, label: p.title + " · " + p.workspaceRoot,
+      })), { start: action === "new", task: control.task });
+    }
+    if (action === "new") return this.cmdNew(control.task, meta);
+    if (action === "provider") {
+      const providers = enabledProviders(await this.t3.capabilities());
+      return this.offer("provider", "选择服务商", providers.map(p => ({
+        id: p.providerInstanceId, label: (p.displayName ?? "") + " · " + p.providerInstanceId,
+        models: p.models.map(m => ({ id: m.id, label: m.id })),
+      })));
+    }
+    if (action === "choose") {
+      if (!dialog?.choices) return "没有有效列表，请说“选择项目”或“设置模型”。";
+      const choice = dialog.choices[index - 1];
+      if (!choice) {
+        this.dialog = dialog;
+        return "请说“选第一个”等，编号范围为 1 到 " + dialog.choices.length + "。";
+      }
+      if (dialog.action === "provider") return this.offer("model", choice.label + " · 选择模型", choice.models, { provider: choice.id });
+      if (dialog.action === "model") return this.cmdProvider(dialog.provider + " " + choice.id, true);
+      const project = await this.getProjectById(choice.id);
+      this.setActiveProject(project);
+      await this.save();
+      if (dialog.start) return this.cmdNew(dialog.task, meta);
+      return "当前项目：" + project.title + "。说“设置模型”或“新建会话”。";
+    }
+    if (action === "confirm") {
+      if (dialog?.action !== "approval" || dialog.decision !== control.decision ||
+          dialog.threadId !== this.currentRecord()?.threadId) return "确认无效或已过期，请重新选择审批项。";
+      return dialog.decision === "批准" ? this.cmdApprove("", dialog.id) : this.cmdReject("", dialog.id);
+    }
+    const record = this.requireCurrentThread();
+    const approvals = await this.pendingApprovals(record);
+    if (!approvals.length) return "当前会话没有待审批项。";
+    const target = approvals[(index ?? (approvals.length === 1 ? 1 : 0)) - 1];
+    if (!target) return "请指定编号，例如“批准第一项”。\n" + approvals.map((a,i) => (i+1) + ". " + a.description).join("\n");
+    if (!target.requestId) return "无法识别审批编号，请稍后重试。";
+    this.dialog = { action: "approval", decision: action, threadId: record.threadId, id: target.requestId, until: this.now() + 60_000 };
+    return `会话 ${record.code} · 待${action}\n${target.description}\n一分钟内说“确认${action}”，或说“取消”。`;
   }
 
   currentRecord() {
@@ -255,7 +330,7 @@ export class Bridge {
   async noProjectPrompt() {
     const projects = await this.t3.projectList();
     if (!projects.length) return "T3 中还没有项目。发送 /project <本机目录路径> 登记并选择项目。";
-    const lines = ["请先选择项目："];
+    const lines = ["请先选择项目：可直接说“选择项目”，再按编号选。"];
     for (const project of projects.slice(0, 12)) lines.push(`- ${project.title}（${project.workspaceRoot}）`);
     if (projects.length > 12) lines.push(`…共 ${projects.length} 个项目`);
     lines.push("发送 /project <名称或路径>，或在消息开头写明本机项目路径。");
@@ -535,6 +610,7 @@ export class Bridge {
     if (approvals.length) {
       const lines = [`会话 ${record.code} 等待审批：`];
       approvals.forEach((item, index) => lines.push(`${index + 1}. ${item.description}`));
+      lines.push("可说“批准第一项”或“拒绝第一项”，核对后再确认。");
       lines.push(approvals.length > 1
         ? "回复 /approve <序号> 或 /reject <序号> [原因]；/approve all 批准全部。"
         : "回复 /approve 批准，或 /reject [原因] 拒绝。");
@@ -543,7 +619,7 @@ export class Bridge {
     return { key: `w:${record.threadId}`, text: `会话 ${record.code} 等待你处理。\nT3：${record.link}` };
   }
 
-  async cmdProvider(arg) {
+  async cmdProvider(arg, strict = false) {
     const capabilities = await this.t3.capabilities();
     const providers = enabledProviders(capabilities);
     if (!providers.length) return "T3 当前没有可用的 Provider。";
@@ -562,7 +638,8 @@ export class Bridge {
     const query = token.toLowerCase();
     let matches = providers.filter(provider =>
       String(provider.providerInstanceId).toLowerCase() === query || String(provider.displayName ?? "").toLowerCase() === query);
-    if (!matches.length) matches = providers.filter(provider => String(provider.providerInstanceId).toLowerCase().startsWith(query));
+    if (strict) matches = providers.filter(p => p.providerInstanceId === token);
+    if (!strict && !matches.length) matches = providers.filter(provider => String(provider.providerInstanceId).toLowerCase().startsWith(query));
     if (matches.length !== 1) {
       if (matches.length > 1) throw new Error(`Provider ${token} 匹配多个：${matches.map(provider => provider.providerInstanceId).join("、")}`);
       throw new Error(`未找到 Provider ${token}。可选：${providers.map(provider => `${provider.displayName ?? provider.providerInstanceId}（${provider.providerInstanceId}）`).join("、")}`);
@@ -576,6 +653,7 @@ export class Bridge {
       if (exact) {
         modelId = exact.id;
       } else {
+        if (strict) throw new Error("模型列表已变化，请重新设置模型。");
         const candidates = models.filter(model => model.id.toLowerCase().includes(wanted));
         if (candidates.length === 1) modelId = candidates[0].id;
         else if (candidates.length > 1) throw new Error(`模型 ${rest} 匹配多个：${candidates.map(model => model.id).join("、")}`);
@@ -747,7 +825,7 @@ export class Bridge {
     return lines.join("\n");
   }
 
-  async cmdApprove(arg) {
+  async cmdApprove(arg, requestId) {
     const record = this.requireCurrentThread();
     const pending = await this.t3.pendingList(record.threadId).catch(() => ({ requestIds: [] }));
     if ((pending.requestIds ?? []).length) throw new Error("当前等待你回答问题，请直接回复答案。");
@@ -755,7 +833,10 @@ export class Bridge {
     if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
     const value = String(arg ?? "").trim();
     let targets;
-    if (value.toLowerCase() === "all") {
+    if (requestId) {
+      targets = approvals.filter(item => item.requestId === requestId);
+      if (targets.length !== 1) return "审批已变化，请重新核对。";
+    } else if (value.toLowerCase() === "all") {
       targets = approvals;
     } else {
       const { index } = parseApprovalArg(value, approvals.length);
@@ -775,14 +856,17 @@ export class Bridge {
     return `已批准会话 ${record.code} 的 ${completed.length} 项审批。`;
   }
 
-  async cmdReject(arg) {
+  async cmdReject(arg, requestId) {
     const record = this.requireCurrentThread();
     const approvals = await this.pendingApprovals(record);
     if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
     const value = String(arg ?? "").trim();
     let targets;
     let feedback = "";
-    if (value.toLowerCase() === "all") {
+    if (requestId) {
+      targets = approvals.filter(item => item.requestId === requestId);
+      if (targets.length !== 1) return "审批已变化，请重新核对。";
+    } else if (value.toLowerCase() === "all") {
       targets = approvals;
     } else {
       const parsed = parseApprovalArg(value, approvals.length);

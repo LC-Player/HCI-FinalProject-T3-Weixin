@@ -26,7 +26,10 @@ export function inboundMessageId(message, ownerId, seen) {
 }
 
 export function textOfWeixin(message) {
-  return (message.item_list ?? []).filter(item => item.type === 1).map(item => item.text_item?.text ?? "").join("\n").trim();
+  const items = message.item_list ?? [];
+  const voice = items.find(item => item.type === 3);
+  if (voice) return items.length === 1 ? (voice.voice_item?.text ?? "").trim() : "";
+  return items.filter(item => item.type === 1).map(item => item.text_item?.text ?? "").join("\n").trim();
 }
 
 export function stripQuotes(value) {
