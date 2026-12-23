@@ -77,11 +77,11 @@ export const taskCommands = {
       updatedAt: now,
     };
     this.state.threads[record.threadId] = record;
+    this.selectWebThread(record.threadId, -1);
     this.state.threadCodes[code] = record.threadId;
     this.state.activeProjectId = project.id;
     this.state.activeThreadByProject[project.id] = record.threadId;
     this.state.pendingNew = false;
-    this.selectWebThread(record.threadId, -1);
     return null;
   },
 
