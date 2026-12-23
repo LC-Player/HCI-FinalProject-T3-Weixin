@@ -95,21 +95,21 @@ test("a terminal receipt still gets one activity read", async () => {
 });
 
 for (const status of ["idle", "unknown", undefined]) {
-  test(`poll stops at confirmed status ${status}`, async () => {
+  test(`task status polling stops at ${status}`, async () => {
     const fixture = createBridge();
     const { bridge, t3, sent } = fixture;
     const threadId = await launch(fixture);
     setThreadActive(t3, threadId, { status });
-    const read = t3.readThread.bind(t3);
-    let reads = 0;
-    t3.readThread = async args => {
-      reads++;
-      return await read(args);
+    const pollThread = bridge.pollThread.bind(bridge);
+    let statusPolls = 0;
+    bridge.pollThread = async record => {
+      statusPolls++;
+      await pollThread(record);
     };
 
     await bridge.pollThreads();
     await bridge.pollThreads();
-    assert.equal(reads, 1);
+    assert.equal(statusPolls, 1);
     assert.equal(sent.at(-1), ACCEPTED);
   });
 }

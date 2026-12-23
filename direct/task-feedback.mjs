@@ -13,7 +13,13 @@ export function hasLiveActivity(record) {
   ].includes(true);
 }
 
-export function awaitingAcceptance(intent, threadId) {
+export function hasPendingSend(inbox, threadId) {
+  return Object.values(inbox).some(intent =>
+    awaitingAcceptance(intent, threadId),
+  );
+}
+
+function awaitingAcceptance(intent, threadId) {
   const plan = intent.plan;
   if (!isSendTo(plan, threadId)) return false;
   return !intent.unknown || plan.step?.identity.mode === "extended";

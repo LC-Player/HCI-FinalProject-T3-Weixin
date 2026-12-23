@@ -1,7 +1,7 @@
 import { StateWriteError } from "./state-store.mjs";
 import { isTerminal } from "./policy.mjs";
 import {
-  awaitingAcceptance, hasLiveActivity, queueNotice, submittedActivity,
+  hasLiveActivity, hasPendingSend, queueNotice, submittedActivity,
 } from "./task-feedback.mjs";
 
 const PROGRESS_NOTICE_DELAY_MS = 30_000;
@@ -59,9 +59,7 @@ export const threadMonitor = {
     try {
       await this.store.run(async () => {
         const record = this.state.threads[id];
-        if (!activeAt(record, this.now())) return;
-        if (this.hasPendingSend(id)) return;
-        await this.pollThread(record);
+        if (activeAt(record, this.now())) await this.pollThread(record);
       });
     } catch (error) {
       if (error instanceof StateWriteError) throw error;
@@ -69,13 +67,11 @@ export const threadMonitor = {
     }
   },
 
-  hasPendingSend(threadId) {
-    return Object.values(this.state.inbox).some(intent =>
-      awaitingAcceptance(intent, threadId),
-    );
-  },
-
   async pollThread(record) {
+    if (hasPendingSend(this.state.inbox, record.threadId)) {
+      await this.save();
+      return;
+    }
     const read = await this.t3.readThread({
       threadId: record.threadId,
       view: "activity",
@@ -87,11 +83,12 @@ export const threadMonitor = {
     if (!thread) throw new Error("T3 未返回线程信息。");
     const activity = submittedActivity(record, read);
     observeActivity(record, activity ?? thread, items);
-    if (activity) await this.queueObservedActivity(record, activity, items);
+    await this.queueObservedActivity(record, activity, items);
     await this.save();
   },
 
   async queueObservedActivity(record, thread, items) {
+    if (!thread) return;
     record.latestRunId = thread.latestRunId ?? record.latestRunId;
     this.outbox.enqueue(queueNotice(record));
     await this.queueActivityNotice(record, thread, items);
