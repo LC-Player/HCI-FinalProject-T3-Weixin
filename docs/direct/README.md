@@ -9,6 +9,7 @@ flowchart LR
     Router --> MCP[T3 operations]
     MCP --> Router
     MCP --> Poll[Activity polling]
+    Router --> Poll
     Router --> Journal
     Poll --> Journal
     Journal --> Out[Notification delivery]
@@ -36,3 +37,11 @@ An intent can be resumed automatically before the gateway attempts its T3 operat
 An explicitly configured extended T3 integration checks that request lookup is available and uses that integration's durable request identity across renewed credentials. It uses request lookup and the original request identity to resolve ambiguous launches and sends. An unavailable or mismatched integration leaves the outcome pending. Requests originally submitted through stock T3 retain the stock recovery boundary.
 
 For project registration, approval decisions, answers, and interruption, the gateway records the intended action before submitting it and avoids automatic resubmission after a possible transmission. When a sequence stops at an ambiguous operation, confirmed actions remain recorded and later actions remain unsent for the owner to review.
+
+## T3 Web messages
+
+The selected thread is the source of new T3 Web user messages for WeChat. The gateway starts at the thread's latest activity when the owner switches to it, including when a previously selected thread is revisited. A restart resumes the saved selection. The gateway reads the selected thread less often while idle or terminal and keeps polling active tracked threads for ordinary notices.
+
+The pinned T3 activity API identifies the author, source, thread, order, and message identity. The gateway forwards verified local Web user messages in activity order with a source label, short message ID, and the full text exposed by T3. It saves the full message identity and progress through the activity together with the notification. Both T3 integration modes use this same activity and delivery path.
+
+The gateway associates each forwarded message with its T3 run and relays the outcome for that run, including when the owner changes the selection before the run finishes. It uses the confirmed run outcome and the final assistant message from that run when available. A run whose outcome is no longer visible in the T3 activity API remains unresolved.

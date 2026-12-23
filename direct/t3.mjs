@@ -91,13 +91,8 @@ export function createT3({ executable, mcpUrl, integrationId }) {
       return callMutation("send", { mode: "auto", ...args }, identity);
     },
 
-    readThread({ threadId, view = "activity", afterPosition, beforePosition, limit = 100, maxCharsPerItem }) {
-      return callTool("t3_thread_read", {
-        threadId, view, limit,
-        ...(afterPosition !== undefined ? { afterPosition } : {}),
-        ...(beforePosition !== undefined ? { beforePosition } : {}),
-        ...(maxCharsPerItem !== undefined ? { maxCharsPerItem } : {}),
-      });
+    readThread({ threadId, view = "activity", limit = 100, ...query }) {
+      return callTool("t3_thread_read", { threadId, view, limit, ...query });
     },
 
     listThreads(projectId, limit = 10) {

@@ -4,6 +4,54 @@ export function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function readsForward({ afterPosition, beforePosition }) {
+  return afterPosition !== undefined && beforePosition === undefined;
+}
+
+function matchesItem(item, { view, itemId }) {
+  if (itemId !== undefined) return item.itemId === itemId;
+  if (view === "activity") return true;
+  return ["user_message", "assistant_message"].includes(item.type);
+}
+
+function visibleItems(items, query) {
+  const { afterPosition = -1, beforePosition = Infinity } = query;
+  return items.filter(item => matchesItem(item, query))
+    .filter(item => item.position > afterPosition)
+    .filter(item => item.position < beforePosition);
+}
+
+function textPage(item, query) {
+  if (typeof item.text !== "string") return item;
+  const { textOffset = 0, maxCharsPerItem = 500 } = query;
+  const end = textOffset + maxCharsPerItem;
+  const nextTextOffset = end < item.text.length ? end : null;
+  return {
+    ...item, text: item.text.slice(textOffset, end),
+    textTruncated: nextTextOffset !== null, nextTextOffset,
+  };
+}
+
+function activityPage(entries, query) {
+  const { limit = 100 } = query;
+  const matching = visibleItems(entries, query);
+  const forward = readsForward(query);
+  const page = forward ? matching.slice(0, limit) : matching.slice(-limit);
+  return {
+    items: clone(page.map(item => textPage(item, query))),
+    ...activityBounds(page),
+    hasMore: forward && matching.length > page.length,
+  };
+}
+
+function activityBounds(items) {
+  const firstPosition = items[0]?.position ?? 0;
+  return {
+    nextPosition: items.at(-1)?.position ?? null,
+    earlierPosition: firstPosition > 0 ? firstPosition : null,
+  };
+}
+
 class FakeT3 {
   constructor() {
     this.projects = [
@@ -72,20 +120,16 @@ class FakeT3 {
     return Math.max(-1, ...thread.items.map(item => item.position)) + 1;
   }
 
-  async readThread({ threadId, view = "activity", afterPosition, beforePosition, limit = 100 }) {
+  async readThread(query) {
+    const { threadId, view = "activity", runLimit = 10 } = query;
     const thread = this.threads.get(threadId);
     if (!thread) throw new Error("thread not found");
-    let items = clone(thread.items);
-    if (view === "messages") items = items.filter(item => ["user_message", "assistant_message"].includes(item.type));
-    if (afterPosition !== undefined) items = items.filter(item => item.position > afterPosition);
-    if (beforePosition !== undefined) items = items.filter(item => item.position < beforePosition);
-    const window = items.slice(-limit);
+    const pending = this.pending.get(threadId)?.size;
+    const pendingRequestCount = pending || (thread.pendingRequestCount ?? 0);
     return {
-      thread: clone({ ...thread, pendingRequestCount: this.pending.get(threadId)?.size || thread.pendingRequestCount || 0 }),
-      recentRuns: clone(thread.recentRuns), items: window,
-      nextPosition: window.length ? window.at(-1).position + 1 : -1,
-      earlierPosition: items.length > window.length ? window[0].position : null,
-      hasMore: false,
+      thread: clone({ ...thread, pendingRequestCount }),
+      recentRuns: clone(thread.recentRuns.slice(0, runLimit)),
+      ...activityPage(thread.items, { ...query, view }),
     };
   }
 

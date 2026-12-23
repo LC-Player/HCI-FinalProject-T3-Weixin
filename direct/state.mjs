@@ -7,6 +7,7 @@ export function createEmptyState() {
     contextToken: "",
     activeProjectId: null,
     activeThreadByProject: {},
+    webSelection: null,
     threads: {},
     selection: { modelSelection: null },
     providerModels: {},
@@ -46,6 +47,9 @@ export function createThreadRecord() {
     pollErrors: 0,
     pollErrorNotified: false,
     nextPollAt: 0,
+    webSeen: {},
+    webPending: [],
+    webCompletedRuns: {},
   };
 }
 
@@ -69,6 +73,7 @@ function restoreCursor(cursor) {
 function restoreSelection(state, raw) {
   state.activeProjectId = raw.activeProjectId ?? null;
   state.activeThreadByProject = objectOr(raw.activeThreadByProject, {});
+  state.webSelection = objectOr(raw.webSelection, null);
   state.selection.modelSelection = raw.selection?.modelSelection ?? null;
   state.providerModels = objectOr(raw.providerModels, {});
   state.pendingNew = Boolean(raw.pendingNew);
