@@ -35,11 +35,12 @@ import {
 
 import { spokenControl } from "./voice.mjs";
 
-const MENU = "可以直接说或发文字\n① 选择项目\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。";
+const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。";
 
 export const HELP_TEXT = [
   MENU,
   "直接发送消息：续聊当前会话；当前项目没有会话时创建新会话。",
+  "/create：手动输入已有目录的绝对路径，登记并切换项目。",
   "/project [名称或路径]：查看或选择项目；提供本机目录路径时会自动登记到 T3。",
   "/new [任务]：在当前项目开始新会话；不带任务时等待下一条消息作为任务。",
   "/threads：列出当前项目的会话。",
@@ -187,6 +188,16 @@ export class Bridge {
     const control = spokenControl(text);
     if (control) return this.handleControl(control, previous, meta);
     const command = parseCommand(text);
+    if (previous?.action === "create" && !command?.known) {
+      if (previous.until <= this.now()) return "输入已超时，请重新说“新建项目”。";
+      this.dialog = previous;
+      if (meta?.voice) return "路径不能使用语音，请手动输入或粘贴完整路径，或说“取消”。";
+      const path = stripQuotes(text);
+      if (!isAbsolute(path) || !isAbsolutePath(path)) return "请发送电脑上已有目录的绝对路径，或说“取消”。";
+      const reply = await this.cmdProject(path);
+      this.dialog = null;
+      return reply;
+    }
     if (meta?.voice && command) return "语音请使用中文说法，发送“菜单”查看。";
     if (!command && previous?.until > this.now()) {
       this.dialog = previous;
@@ -196,6 +207,7 @@ export class Bridge {
     if (!command.known) return `未知命令 /${command.name}。\n${HELP_TEXT}`;
     switch (command.name) {
       case "help": return HELP_TEXT;
+      case "create": return this.promptCreate();
       case "project": return await this.cmdProject(command.arg);
       case "new": return await this.cmdNew(command.arg, meta);
       case "threads": return await this.cmdThreads();
@@ -211,6 +223,11 @@ export class Bridge {
     }
   }
 
+  promptCreate() {
+    this.dialog = { action: "create", until: this.now() + 120_000 };
+    return "新建项目 · 请在两分钟内手动输入或粘贴电脑上已有目录的绝对路径。\n例如 /Users/you/projects/demo 或 D:\\projects\\demo\n将登记并切换到该项目。说“取消”退出。";
+  }
+
   offer(action, title, choices, extra = {}) {
     if (!choices.length) return "暂无可选项，请检查 T3 配置。";
     this.dialog = { action, choices, ...extra, until: this.now() + 120_000 };
@@ -221,6 +238,7 @@ export class Bridge {
   async handleControl(control, previous, meta) {
     const { action, index } = control;
     const dialog = previous?.until > this.now() ? previous : null;
+    if (action === "create") return this.promptCreate();
     if (action === "menu") return MENU;
     if (action === "cancel") {
       this.state.pendingNew = false;
@@ -329,7 +347,7 @@ export class Bridge {
 
   async noProjectPrompt() {
     const projects = await this.t3.projectList();
-    if (!projects.length) return "T3 中还没有项目。发送 /project <本机目录路径> 登记并选择项目。";
+    if (!projects.length) return "T3 中还没有项目。说“新建项目”或发送 /project <本机目录路径> 登记并选择项目。";
     const lines = ["请先选择项目：可直接说“选择项目”，再按编号选。"];
     for (const project of projects.slice(0, 12)) lines.push(`- ${project.title}（${project.workspaceRoot}）`);
     if (projects.length > 12) lines.push(`…共 ${projects.length} 个项目`);
@@ -340,7 +358,7 @@ export class Bridge {
   async cmdProject(arg) {
     if (!arg) {
       const projects = await this.t3.projectList();
-      if (!projects.length) return "T3 中还没有项目。发送 /project <本机目录路径> 登记并选择项目。";
+      if (!projects.length) return "T3 中还没有项目。说“新建项目”或发送 /project <本机目录路径> 登记并选择项目。";
       const lines = [`T3 项目（${projects.length}）：`];
       for (const project of projects.slice(0, 12)) {
         lines.push(`${project.id === this.state.activeProjectId ? "*" : "-"} ${project.title} — ${project.workspaceRoot}`);

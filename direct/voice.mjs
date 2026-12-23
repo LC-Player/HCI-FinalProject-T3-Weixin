@@ -12,6 +12,7 @@ function ordinal(value) {
 export function spokenControl(text) {
   const phrase = text.normalize("NFKC").replace(/[\s,。.!！?？]+/g, "");
   if (/^(菜单|帮助|语音菜单)$/.test(phrase)) return { action: "menu" };
+  if (phrase === "新建项目") return { action: "create" };
   if (/^(选择|切换|查看)项目$/.test(phrase)) return { action: "project" };
   if (/^(设置|选择|切换)(模型|服务商|provider)$/i.test(phrase)) return { action: "provider" };
   if (phrase === "取消") return { action: "cancel" };
