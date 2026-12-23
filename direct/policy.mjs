@@ -3,7 +3,7 @@ import { win32 } from "node:path";
 export const MAX_MESSAGE_LENGTH = 20_000;
 export const WECHAT_CHUNK_LENGTH = 1_400;
 export const TERMINAL_STATUSES = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-export const KNOWN_COMMANDS = new Set(["help", "create", "project", "new", "threads", "use", "provider", "status", "permissions", "stop", "changes", "diff", "approve", "reject"]);
+export const KNOWN_COMMANDS = new Set(["help", "create", "project", "new", "threads", "use", "provider", "status", "effort", "permissions", "stop", "changes", "diff", "approve", "reject"]);
 
 const STATUS_LABELS = {
   idle: "空闲",

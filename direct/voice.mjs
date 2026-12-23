@@ -9,6 +9,7 @@ const matchCommand = createPhoneticMatcher({
   create: ["新建项目"],
   project: combinations(["选择", "切换", "查看"], ["项目"]),
   provider: combinations(["设置", "选择", "切换"], ["模型", "服务商", "provider"]),
+  effort: combinations(["", "设置", "配置", "调整"], ["", "模型"], ["思考量", "思考强度"]),
   permissions: ["设置工具调用权限"],
   stop: combinations(["终止", "停止"], ["", "当前", "这个"], ["会话"]),
   cancel: ["取消"],
@@ -45,6 +46,8 @@ export function spokenControl(text) {
   const phrase = text.normalize("NFKC").replace(/[\s,。.!！?？]+/g, "");
   const action = matchCommand(phrase.toLowerCase());
   if (action) return { action };
+  const effort = /^(?:设置|配置|调整|将|把)?(?:模型)?思考(?:量|强度)(?:设置为|调到|调为|设为|为|到|:)?([a-z]+|自动|低|中等?|高|超高|最大|极高|持续|深度思考|默认)$/i.exec(phrase);
+  if (effort) return { action: "effort", value: effort[1] };
   const start = newSession(text);
   if (start) return start;
   // Approval decisions and privilege changes require exact wording.

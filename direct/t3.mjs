@@ -21,13 +21,14 @@ function parseToolError(detail, fallback) {
   return String(detail).slice(0, 500);
 }
 
-export function createT3({ executable, mcpUrl }) {
+export function createT3({ executable, mcpUrl, readGrant }) {
   const baseUrl = new URL(mcpUrl).origin;
   let token = "";
   let tokenExpiresAt = 0;
   let apiToken = "";
   let apiTokenExpiresAt = 0;
   let sessionId = "";
+  let grant = "";
   let sessionPromise = null;
   let nextRpcId = 1;
 
@@ -56,6 +57,7 @@ export function createT3({ executable, mcpUrl }) {
   }
 
   async function getToken() {
+    if (grant) return grant;
     if (!token || Date.now() > tokenExpiresAt - TOKEN_REFRESH_MARGIN_MS) {
       // T3 的 MCP 端点只接受 mcp-client 主体的会话令牌。
       token = (await run(["auth", "session", "issue", "--subject", "mcp-client", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "5m", "--token-only"])).trim();
@@ -90,6 +92,13 @@ export function createT3({ executable, mcpUrl }) {
   }
 
   async function ensureSession() {
+    if (readGrant) {
+      const current = await readGrant();
+      if (current !== grant) {
+        grant = current;
+        sessionId = "";
+      }
+    }
     if (sessionId) return sessionId;
     if (!sessionPromise) {
       sessionPromise = (async () => {

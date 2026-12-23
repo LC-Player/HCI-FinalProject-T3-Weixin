@@ -35,7 +35,21 @@ import {
 
 import { spokenControl } from "./voice.mjs";
 
-const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。\n⑤ 设置工具调用权限\n⑥ 终止当前会话（保留历史）";
+const MENU = "可以直接说或发文字\n① 选择项目，或说“新建项目”登记目录\n② 设置模型（先选服务商）\n③ 新建会话，然后说出任务\n④ 收到审批后说“批准第一项”或“拒绝第一项”，核对后再确认。\n⑤ 设置工具调用权限\n⑥ 终止当前会话（保留历史）\n⑦ 设置思考量，或说“设置思考量为高”";
+
+const EFFORT_LABELS = new Map(Object.entries({
+  auto: "自动", low: "低", medium: "中", high: "高", xhigh: "超高",
+  max: "最大", ultra: "极高", persistent: "持续", ultrathink: "深度思考",
+}));
+
+function modelKey(selection) {
+  return JSON.stringify([selection.instanceId, selection.model]);
+}
+
+function withEffort(selection, setting) {
+  if (!setting) return selection;
+  return { ...selection, options: { ...selection.options, [setting.id]: setting.value } };
+}
 
 const MODES = [
   { id: "approval-required", label: "需要审批" },
@@ -43,6 +57,16 @@ const MODES = [
   { id: "auto", label: "自动模式" },
   { id: "full-access", label: "完全访问" },
 ];
+
+// The provider may support more modes than the MCP caller can message.
+function allowedModes(capabilities, instanceId) {
+  const provider = enabledProviders(capabilities).find(p => p.providerInstanceId === instanceId);
+  if (!provider) return [];
+  const limit = capabilities.runtimeMode ?? "approval-required";
+  return MODES.filter(({ id }) =>
+    (limit === "full-access" || id === "approval-required" || id === limit) &&
+    (!provider.runtimeModes?.length || provider.runtimeModes.includes(id)));
+}
 
 function modeFor(state, key) {
   return MODES.find(mode => mode.id === state.permissions[key]) ?? MODES[0];
@@ -60,6 +84,7 @@ export const HELP_TEXT = [
   "/status：查看当前会话状态与 T3 入口。",
   "/approve [序号|all]：批准当前会话的等待审批项。",
   "/reject [序号] [原因]：拒绝当前会话的等待审批项。",
+  "/effort [档位]：查看或设置模型思考量，例如 /effort high。",
   "/permissions：设置当前会话和新会话的权限。",
   "/stop：停止当前会话的运行中任务。",
   "/changes：查看项目工作区的文件改动。",
@@ -88,6 +113,7 @@ export function createEmptyState() {
     activeThreadByProject: {},
     threads: {},
     selection: { modelSelection: null },
+    efforts: {},
     permissions: {},
     providerModels: {},
     pendingNew: false,
@@ -138,6 +164,7 @@ export function normalizeState(raw) {
   state.activeProjectId = raw.activeProjectId ?? null;
   state.activeThreadByProject = raw.activeThreadByProject && typeof raw.activeThreadByProject === "object" ? raw.activeThreadByProject : {};
   state.selection = { modelSelection: raw.selection?.modelSelection ?? null };
+  if (raw.efforts && typeof raw.efforts === "object") state.efforts = { ...raw.efforts };
   if (raw.permissions && typeof raw.permissions === "object") state.permissions = { ...raw.permissions };
   state.providerModels = raw.providerModels && typeof raw.providerModels === "object" ? raw.providerModels : {};
   state.pendingNew = Boolean(raw.pendingNew);
@@ -181,7 +208,9 @@ export class Bridge {
       try {
         reply = await this.routeText(text, { id, sender: message.from_user_id, voice: message.item_list?.some(item => item.type === 3) });
       } catch (error) {
-        reply = `操作失败：${error.message}`;
+        reply = /above this caller.s .* limit/i.test(error.message)
+          ? "当前会话权限超过微信端的授权上限。请说“设置工具调用权限”，选“需要审批”后重发消息。如需保留完全访问，请在 T3 桌面端操作。"
+          : `操作失败：${error.message}`;
       }
     }
     if (reply) await this.sendReply(reply);
@@ -213,6 +242,10 @@ export class Bridge {
       return reply;
     }
     if (meta?.voice && command) return "语音请使用中文说法，发送“菜单”查看。";
+    if (!command && previous?.action === "effort" && previous.until > this.now()) {
+      const value = text.normalize("NFKC").replace(/[\s,。.!！?？]+/g, "");
+      return this.cmdEffort(value, previous);
+    }
     if (!command && previous?.until > this.now()) {
       this.dialog = previous;
       return previous.choices ? "请说“选第一个”等，或说“取消”。" : "请说“确认" + previous.decision + "”，或说“取消”。";
@@ -230,6 +263,7 @@ export class Bridge {
       case "status": return await this.cmdStatus();
       case "approve": return await this.cmdApprove(command.arg);
       case "reject": return await this.cmdReject(command.arg);
+      case "effort": return this.cmdEffort(command.arg);
       case "permissions": return this.offerPermissions();
       case "stop": return await this.cmdStop(meta);
       case "changes": return await this.cmdChanges(command.arg);
@@ -250,24 +284,73 @@ export class Bridge {
       "两分钟内说“选第一个”等，或说“取消”。"].join("\n");
   }
 
+  async cmdEffort(arg = "", dialog = null) {
+    const record = this.currentRecord();
+    const threadId = record?.threadId ?? null;
+    let selection = record ? (await this.t3.configureThread(threadId)).modelSelection : this.state.selection.modelSelection;
+    if (!selection && this.state.activeProjectId) {
+      selection = await this.resolveDefaultModel(await this.getProjectById(this.state.activeProjectId));
+    }
+    if (!selection) return "请先说“设置模型”，再设置思考量。";
+    const key = modelKey(selection);
+    const provider = enabledProviders(await this.t3.capabilities()).find(p => p.providerInstanceId === selection.instanceId);
+    const model = provider?.models.find(m => m.id === selection.model);
+    const option = model?.options?.find(o => ["reasoningEffort", "effort", "thought_level"].includes(o.id));
+    if (!option?.values?.length) return `${selection.model} 当前没有可配置的思考量档位。`;
+    if (dialog && (dialog.threadId !== threadId || dialog.key !== key || dialog.optionId !== option.id)) {
+      return "会话或模型已变化，请重新设置思考量。";
+    }
+    const choices = option.values.map(id => ({ id, label: EFFORT_LABELS.has(id) ? `${EFFORT_LABELS.get(id)}（${id}）` : id }));
+    const scope = `${record ? "会话 " + record.code : "新会话"} · ${selection.model}`;
+    const current = (record ? selection : withEffort(selection, this.state.efforts[key])).options?.[option.id] ?? option.default;
+    const input = arg.trim().toLowerCase();
+    const value = ["默认", "default"].includes(input) ? option.default : input === "中等" ? "中" : input;
+    const choice = choices.find(c => c.id === value || (value && EFFORT_LABELS.get(c.id) === value));
+    if (!choice && dialog) {
+      this.dialog = dialog;
+      return "请选择列表中的档位，或说“取消”。";
+    }
+    if (!choice) {
+      const title = `${scope} · 当前思考量：${choices.find(c => c.id === current)?.label ?? "模型默认"}`;
+      return this.offer("effort", (input ? "该模型不支持此档位。\n" : "") + title + "\n可直接回复档位名称。", choices, { key, threadId, optionId: option.id });
+    }
+    const setting = { id: option.id, value: choice.id };
+    if (record) {
+      const updated = await this.t3.configureThread(threadId, withEffort(selection, setting));
+      const actual = updated.modelSelection;
+      if (!actual || modelKey(actual) !== key || (actual.options?.[option.id] ?? option.default) !== choice.id) {
+        throw new Error("T3 尚未确认思考量，请重新查看。");
+      }
+    }
+    this.state.efforts[key] = setting;
+    await this.save();
+    return `${scope} · 思考量已设为${choice.label}。使用该服务商和模型的新会话也会沿用。`;
+  }
+
   async offerPermissions() {
     if (!this.state.activeProjectId) return "请先说“选择项目”，选好后再说“设置工具调用权限”。";
     const project = await this.getProjectById(this.state.activeProjectId);
     const record = this.currentRecord();
     const live = record ? await this.t3.configureThread(record.threadId) : null;
     const selection = live?.modelSelection ?? this.state.selection.modelSelection ?? await this.resolveDefaultModel(project);
-    const provider = enabledProviders(await this.t3.capabilities()).find(p => p.providerInstanceId === selection.instanceId);
-    if (!provider) return "当前服务商不可用，请先说“设置模型”。";
+    const capabilities = await this.t3.capabilities();
+    const choices = allowedModes(capabilities, selection.instanceId);
+    if (!choices.length) return "当前服务商没有微信可用的权限，请先说“设置模型”。";
     const key = JSON.stringify([project.id, selection.instanceId]);
     const threadId = record?.threadId ?? null;
     const scope = [project.title, selection.instanceId, record ? "会话 " + record.code : "新会话"].join(" · ");
-    const choices = MODES.filter(mode => !provider.runtimeModes?.length || provider.runtimeModes.includes(mode.id));
+    const hint = capabilities.runtimeMode === "approval-required" ? "微信端仅支持需要审批。完全访问请在 T3 桌面端使用。" : "请选择：";
     const current = live ? MODES.find(m => m.id === live.runtimeMode)?.label ?? live.runtimeMode : modeFor(this.state, key).label;
-    return this.offer("permissions", `${scope} · 当前权限：${current}\n请选择：`, choices, { key, scope, threadId });
+    return this.offer("permissions", `${scope} · 当前权限：${current}\n${hint}`, choices, { key, scope, threadId });
   }
 
   async savePermission({ key, scope, threadId }, mode) {
     const record = this.currentRecord();
+    const [projectId, instanceId] = JSON.parse(key);
+    const allowed = allowedModes(await this.t3.capabilities(), instanceId);
+    if (projectId !== this.state.activeProjectId || !allowed.some(item => item.id === mode.id)) {
+      throw new Error("当前项目或微信授权已变化，请重新设置权限。");
+    }
     if ((record?.threadId ?? null) !== threadId) throw new Error("会话已切换，请重新设置权限。");
     if (record) {
       const live = await this.t3.configureThread(threadId);
@@ -290,6 +373,7 @@ export class Bridge {
     const { action, index } = control;
     const dialog = previous?.until > this.now() ? previous : null;
     if (action === "stop") return this.cmdStop(meta);
+    if (action === "effort") return this.cmdEffort(control.value);
     if (action === "permissions") return this.offerPermissions();
     if (action === "confirmMode") {
       if (dialog?.action !== "confirmMode" || dialog.mode.label !== control.label) return "确认无效或已过期，请重新设置工具调用权限。";
@@ -324,6 +408,7 @@ export class Bridge {
         this.dialog = dialog;
         return "请说“选第一个”等，编号范围为 1 到 " + dialog.choices.length + "。";
       }
+      if (dialog.action === "effort") return this.cmdEffort(choice.id, dialog);
       if (dialog.action === "permissions") {
         if (choice.id === "approval-required") return this.savePermission(dialog, choice);
         this.dialog = { action: "confirmMode", mode: choice, decision: choice.label,
@@ -524,12 +609,16 @@ export class Bridge {
     }
     const selection = this.state.selection.modelSelection;
     const mode = modeFor(this.state, JSON.stringify([project.id, selection.instanceId]));
+    if (mode.id !== "approval-required") {
+      const allowed = allowedModes(await this.t3.capabilities(), selection.instanceId);
+      if (!allowed.some(item => item.id === mode.id)) throw new Error("已保存的权限超过微信授权，请说“设置工具调用权限”改为需要审批后重试。");
+    }
     const baselineChanges = await this.captureBaseline(project.workspaceRoot);
     const result = await this.t3.launchThread({
       projectId: project.id,
       title: titleFromText(task),
       message: task,
-      modelSelection: { instanceId: selection.instanceId, model: selection.model },
+      modelSelection: withEffort(selection, this.state.efforts[modelKey(selection)]),
       runtimeMode: mode.id,
       clientRequestId: `wx-${meta.id}`,
     });
@@ -752,7 +841,7 @@ export class Bridge {
     const selection = { instanceId: provider.providerInstanceId, model: modelId };
     const record = this.currentRecord();
     if (record) {
-      const updated = await this.t3.configureThread(record.threadId, selection);
+      const updated = await this.t3.configureThread(record.threadId, withEffort(selection, this.state.efforts[modelKey(selection)]));
       if (updated.modelSelection?.instanceId !== selection.instanceId || updated.modelSelection?.model !== modelId) {
         throw new Error("T3 尚未确认模型切换，请重新查看当前模型。");
       }

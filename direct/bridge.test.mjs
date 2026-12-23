@@ -33,6 +33,7 @@ class FakeT3 {
 
   async capabilities() {
     return {
+      runtimeMode: "full-access",
       providers: [
         { providerInstanceId: "codex", displayName: "Codex", models: [], constraints: ["Provider instance is disabled."] },
         { providerInstanceId: "claudeAgent", displayName: "Claude", models: [{ id: "claude-opus-5-5" }, { id: "claude-haiku-5-5" }], constraints: [] },
@@ -46,9 +47,10 @@ class FakeT3 {
     if (selection) {
       thread.providerInstanceId = selection.instanceId;
       thread.model = selection.model;
+      thread.options = selection.options;
     }
     return { threadId, runtimeMode: thread.runtimeMode,
-      modelSelection: { instanceId: thread.providerInstanceId, model: thread.model } };
+      modelSelection: { instanceId: thread.providerInstanceId, model: thread.model, options: thread.options } };
   }
 
   async setRuntimeMode(threadId, mode) {
@@ -62,7 +64,7 @@ class FakeT3 {
     const thread = {
       threadId, projectId: args.projectId, title: args.title, link: `https://app.t3.codes/threads/env/${encodeURIComponent(threadId)}`,
       status: "preparing", providerInstanceId: args.modelSelection.instanceId, model: args.modelSelection.model,
-      runtimeMode: args.runtimeMode, pendingRequestCount: 0, latestRunId: runId, activeRunId: runId, runCount: 1,
+      options: args.modelSelection.options, runtimeMode: args.runtimeMode, pendingRequestCount: 0, latestRunId: runId, activeRunId: runId, runCount: 1,
       itemCount: 1, recentRuns: [{ runId, ordinal: 1, status: "running", requestedAt: "2026-12-20T00:00:00.000Z", startedAt: "2026-12-20T00:00:00.000Z", completedAt: null }],
       items: [{ position: 0, type: "user_message", status: "completed", text: args.message, runId }],
     };
@@ -784,4 +786,88 @@ test("T3 拒绝模型切换或未应用权限时不写入新默认值", async ()
   assert.match(sent.at(-1), /尚未确认/);
   assert.deepEqual(state.permissions, {});
   assert.equal(bridge.currentRecord().runtimeMode, "approval-required");
+});
+
+for (const id of ["reasoningEffort", "effort", "thought_level"]) {
+  test(`思考量 ${id} 支持语音、文字和命令，保留其他选项并按模型记忆`, async () => {
+    const { bridge, t3, state, sent } = createBridge();
+    const caps = await t3.capabilities();
+    caps.providers[1].models[0].options = [{ id, values: ["low", "medium", "high"], default: "low" }];
+    t3.capabilities = async () => caps;
+    const say = text => bridge.handleMessage(wechat(text));
+    await say("/project Reya");
+    await say("/effort medium");
+    await say("/new 测试");
+    const thread = [...t3.threads.values()][0];
+    assert.equal(thread.options[id], "medium");
+    thread.options.other = true;
+    await bridge.handleMessage(voice("设置模型思考量为高。"));
+    assert.deepEqual(thread.options, { [id]: "high", other: true });
+    await say("设置思考量");
+    assert.match(sent.at(-1), /当前思考量：高（high）/);
+    await bridge.handleMessage(voice("选第一个"));
+    assert.equal(thread.options[id], "low");
+    await say("配置思考量为中等");
+    assert.equal(thread.options[id], "medium");
+    await say("/effort max");
+    assert.match(sent.at(-1), /不支持/);
+    assert.equal(thread.options[id], "medium");
+    await bridge.handleMessage(voice("高。"));
+    assert.equal(thread.options[id], "high");
+    await say("/effort default");
+    assert.equal(thread.options[id], "low");
+    await say("/effort high");
+    const resumed = createBridge({ state: normalizeState(clone(state)), t3 });
+    await resumed.bridge.handleMessage(wechat("/new 继续测试"));
+    assert.deepEqual([...t3.threads.values()][1].options, { [id]: "high" });
+    await resumed.bridge.handleMessage(wechat("/provider claude haiku"));
+    await resumed.bridge.handleMessage(wechat("/effort"));
+    assert.match(resumed.sent.at(-1), /没有可配置/);
+    assert.equal([...t3.threads.values()][1].options, undefined);
+  });
+}
+
+test("思考量菜单过期或模型被外部切换时不修改其他模型", async () => {
+  const { bridge, t3, sent, state, setNow } = createBridge();
+  const caps = await t3.capabilities();
+  for (const m of caps.providers[1].models) m.options = [{ id: "effort", values: ["high"] }];
+  t3.capabilities = async () => caps;
+  const say = text => bridge.handleMessage(wechat(text));
+  await say("/project Reya");
+  await say("/new 任务");
+  await say("/effort");
+  setNow(150000);
+  await say("选一");
+  assert.match(sent.at(-1), /没有有效列表/);
+  await say("/effort");
+  [...t3.threads.values()][0].model = "claude-haiku-5-5";
+  await say("选一");
+  assert.match(sent.at(-1), /模型已变化/);
+  assert.deepEqual(state.efforts, {});
+});
+
+test("微信授权低于会话时允许降级，禁止越权设置和启动", async () => {
+  const { bridge, state, t3, sent } = createBridge();
+  const caps = await t3.capabilities();
+  t3.capabilities = async () => caps;
+  const say = text => bridge.handleMessage(wechat(text));
+  await say("/project Reya");
+  await say("/new 测试");
+  const thread = [...t3.threads.values()][0];
+  await say("/permissions");
+  await say("选第四个");
+  caps.runtimeMode = "approval-required";
+  await say("确认完全访问");
+  assert.match(sent.at(-1), /授权已变化/);
+  assert.equal(thread.runtimeMode, "approval-required");
+  thread.runtimeMode = "full-access";
+  state.permissions[JSON.stringify([thread.projectId, thread.providerInstanceId])] = "full-access";
+  await say("/new 不应创建");
+  assert.equal(t3.threads.size, 1);
+  await say("/permissions");
+  assert.match(sent.at(-1), /1\. 需要审批/);
+  assert.doesNotMatch(sent.at(-1), /2\. /);
+  await say("选第一项");
+  assert.equal(thread.runtimeMode, "approval-required");
+  assert.deepEqual(Object.values(state.permissions), ["approval-required"]);
 });

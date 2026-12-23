@@ -3,6 +3,7 @@ import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { authorize } from "./authorize.mjs";
 import { Bridge, normalizeState } from "./bridge.mjs";
 import { splitMessage } from "./policy.mjs";
 import { createT3 } from "./t3.mjs";
@@ -102,9 +103,38 @@ async function login() {
   throw new Error("微信绑定超时");
 }
 
+const grantPath = join(dataDir, "t3-grant.json");
+
+async function bridgeClient(config) {
+  const ownerId = (await load(accountPath, null))?.ownerId;
+  return createT3({
+    executable: config.t3Executable, mcpUrl: config.t3McpUrl,
+    readGrant: async () => {
+      const grant = await load(grantPath, null);
+      if (!ownerId || grant?.ownerId !== ownerId || grant.mcpUrl !== config.t3McpUrl) return "";
+      if (grant.expiresAt && grant.expiresAt <= Date.now()) return "";
+      return grant.token;
+    },
+  });
+}
+
+async function authorizeBridge() {
+  const { t3Executable: executable, t3McpUrl: mcpUrl } = await loadConfig();
+  const ownerId = (await load(accountPath, null))?.ownerId;
+  if (!ownerId) throw new Error("请先绑定微信");
+  const link = await authorize(mcpUrl, async (token, ttl) => {
+    const client = createT3({ executable, mcpUrl, readGrant: async () => token });
+    const { runtimeMode } = await client.capabilities();
+    if (!runtimeMode) throw new Error("未取得 T3 运行权限");
+    await saveFile(grantPath, { ownerId, mcpUrl, token, expiresAt: ttl ? Date.now() + ttl * 1000 : null });
+    return runtimeMode;
+  });
+  console.log(link);
+}
+
 async function check() {
   const config = await loadConfig();
-  const t3 = createT3({ executable: config.t3Executable, mcpUrl: config.t3McpUrl });
+  const t3 = await bridgeClient(config);
   const version = await t3.version();
   const capabilities = await t3.capabilities();
   const projects = await t3.projectList();
@@ -113,6 +143,7 @@ async function check() {
     .filter(provider => (provider.models?.length ?? 0) > 0 &&
       !(provider.constraints ?? []).some(constraint => /disabled/i.test(String(constraint))))
     .map(provider => `${provider.displayName ?? provider.providerInstanceId}(${provider.models.length})`);
+  console.log(`MCP 权限上限：${capabilities.runtimeMode}`);
   console.log(`T3 版本：${version}`);
   console.log(`T3 MCP：${config.t3McpUrl} 连接成功`);
   console.log(`可用 Provider：${providers.join("、") || "无"}`);
@@ -124,7 +155,7 @@ async function serve() {
   const config = await loadConfig();
   const account = await load(accountPath, null);
   if (!account) throw new Error("请先执行 login 绑定微信");
-  const t3 = createT3({ executable: config.t3Executable, mcpUrl: config.t3McpUrl });
+  const t3 = await bridgeClient(config);
   const workspace = createWorkspace();
   let receiveContextToken = "";
   async function sendText(recipient, contextToken, text) {
@@ -195,7 +226,8 @@ async function serve() {
 }
 
 const command = process.argv[2];
-if (command === "login") await login();
+if (command === "authorize") await authorizeBridge();
+else if (command === "login") await login();
 else if (command === "serve") await serve();
 else if (command === "check") {
   try {
@@ -204,4 +236,4 @@ else if (command === "check") {
     console.error(`检查失败：${error.message}`);
     process.exitCode = 1;
   }
-} else console.log("用法：node weixin.mjs login|check|serve");
+} else console.log("用法：node weixin.mjs login|authorize|check|serve");
