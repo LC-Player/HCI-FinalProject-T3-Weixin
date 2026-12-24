@@ -1,0 +1,18 @@
+{
+  "name": "hci-finalproject-t3-weixin",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Weixin ClawBot bridge for T3 Code",
+  "scripts": {
+    "test": "node --test \"direct/*.test.mjs\"",
+    "check": "node direct/weixin.mjs check",
+    "login": "node direct/weixin.mjs login",
+    "authorize": "node direct/weixin.mjs authorize",
+    "start": "node direct/weixin.mjs serve"
+  },
+  "dependencies": {
+    "pinyin-pro": "3.29.5",
+    "qrcode": "1.5.4"
+  }
+}

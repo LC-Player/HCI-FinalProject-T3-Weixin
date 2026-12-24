@@ -1,204 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, rmdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { Bridge, normalizeState } from "./bridge.mjs";
-
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
-class FakeT3 {
-  constructor() {
-    this.projects = [
-      { id: "p-reya", title: "Reya", workspaceRoot: "C:\\projects\\Reya", defaultModelSelection: null },
-      { id: "p-notes", title: "Notes", workspaceRoot: "D:\\work\\Notes", defaultModelSelection: null },
-    ];
-    this.threads = new Map();
-    this.calls = [];
-    this.pending = new Map();
-    this.runtimeRequests = new Map();
-    this.sequence = 0;
-    this.launchSequence = 0;
-  }
-
-  async projectList() { return clone(this.projects); }
-  async projectRead(projectId) { return clone(this.projects.find(project => project.id === projectId)); }
-  async addProject(path, title) {
-    const project = { id: `p-${++this.sequence}`, title, workspaceRoot: path, defaultModelSelection: null };
-    this.projects.push(project);
-    return { projectId: project.id, output: `Added project ${project.id}` };
-  }
-
-  async capabilities() {
-    return {
-      runtimeMode: "full-access",
-      providers: [
-        { providerInstanceId: "codex", displayName: "Codex", models: [], constraints: ["Provider instance is disabled."] },
-        { providerInstanceId: "claudeAgent", displayName: "Claude", models: [{ id: "claude-opus-5-5" }, { id: "claude-haiku-5-5" }], constraints: [] },
-        { providerInstanceId: "opencode", displayName: "OpenCode", models: [{ id: "opencode/big-pickle" }, { id: "opencode/deepseek-v4.1-flash-free" }], constraints: [] },
-      ],
-    };
-  }
-
-  async configureThread(threadId, selection) {
-    const thread = this.threads.get(threadId);
-    if (selection) {
-      thread.providerInstanceId = selection.instanceId;
-      thread.model = selection.model;
-      thread.options = selection.options;
-    }
-    return { threadId, runtimeMode: thread.runtimeMode,
-      modelSelection: { instanceId: thread.providerInstanceId, model: thread.model, options: thread.options } };
-  }
-
-  async setRuntimeMode(threadId, mode) {
-    this.threads.get(threadId).runtimeMode = mode;
-  }
-
-  async launchThread(args) {
-    this.calls.push(["launch", args]);
-    const threadId = `mcp:launch:${String(++this.launchSequence).padStart(6, "0")}0000`;
-    const runId = `run:${threadId}:ordinal:1`;
-    const thread = {
-      threadId, projectId: args.projectId, title: args.title, link: `https://app.t3.codes/threads/env/${encodeURIComponent(threadId)}`,
-      status: "preparing", providerInstanceId: args.modelSelection.instanceId, model: args.modelSelection.model,
-      options: args.modelSelection.options, runtimeMode: args.runtimeMode, pendingRequestCount: 0, latestRunId: runId, activeRunId: runId, runCount: 1,
-      itemCount: 1, recentRuns: [{ runId, ordinal: 1, status: "running", requestedAt: "2026-12-20T00:00:00.000Z", startedAt: "2026-12-20T00:00:00.000Z", completedAt: null }],
-      items: [{ position: 0, type: "user_message", status: "completed", text: args.message, runId }],
-    };
-    this.threads.set(threadId, thread);
-    return { threadId, link: thread.link, projectId: args.projectId, modelSelection: args.modelSelection, runId, status: "preparing" };
-  }
-
-  async sendThread(args) {
-    this.calls.push(["send", args]);
-    for (const thread of this.threads.values()) {
-      if (thread.threadId !== args.threadId) continue;
-      const nextOrdinal = thread.runCount + 1;
-      const runId = `run:${thread.threadId}:ordinal:${nextOrdinal}`;
-      thread.runCount = nextOrdinal;
-      thread.latestRunId = runId;
-      thread.activeRunId = runId;
-      thread.status = "starting";
-      thread.recentRuns.unshift({ runId, ordinal: nextOrdinal, status: "running", requestedAt: "2026-12-20T00:00:00.000Z", startedAt: "2026-12-20T00:00:00.000Z", completedAt: null });
-      thread.items.push({ position: this.nextPosition(thread), type: "user_message", status: "completed", text: args.message, runId });
-      return { threadId: thread.threadId, link: thread.link, messageId: `m-${nextOrdinal}`, runId, status: "starting", delivery: "started" };
-    }
-    throw new Error("thread not found");
-  }
-
-  nextPosition(thread) {
-    return Math.max(-1, ...thread.items.map(item => item.position)) + 1;
-  }
-
-  async readThread({ threadId, view = "activity", afterPosition, beforePosition, limit = 100 }) {
-    const thread = this.threads.get(threadId);
-    if (!thread) throw new Error("thread not found");
-    let items = clone(thread.items);
-    if (view === "messages") items = items.filter(item => ["user_message", "assistant_message"].includes(item.type));
-    if (afterPosition !== undefined) items = items.filter(item => item.position > afterPosition);
-    if (beforePosition !== undefined) items = items.filter(item => item.position < beforePosition);
-    const window = items.slice(-limit);
-    return {
-      thread: clone({ ...thread, pendingRequestCount: this.pending.get(threadId)?.size || thread.pendingRequestCount || 0 }),
-      recentRuns: clone(thread.recentRuns), items: window,
-      nextPosition: window.length ? window.at(-1).position + 1 : -1,
-      earlierPosition: items.length > window.length ? window[0].position : null,
-      hasMore: false,
-    };
-  }
-
-  async listThreads(projectId, limit = 10) {
-    const threads = [...this.threads.values()].filter(thread => thread.projectId === projectId).slice(-limit).reverse();
-    return { projectId, threads: clone(threads), total: threads.length, nextCursor: null };
-  }
-
-  async pendingList(threadId) { return { requestIds: [...(this.pending.get(threadId)?.keys() ?? [])] }; }
-  async pendingRead(threadId, requestId) { return { requestId, questions: clone(this.pending.get(threadId).get(requestId)) }; }
-  async pendingRespond(threadId, requestId, answers) {
-    this.calls.push(["respond", { threadId, requestId, answers }]);
-    this.pending.get(threadId).delete(requestId);
-    const thread = this.threads.get(threadId);
-    for (const item of thread.items) if (item.type === "user_input_request" && item.status === "waiting") item.status = "completed";
-    return { sequence: 1 };
-  }
-
-  async interruptThread(args) {
-    this.calls.push(["interrupt", args]);
-    const thread = this.threads.get(args.threadId);
-    if (!thread) throw new Error("thread not found");
-    return { threadId: args.threadId, runId: thread.latestRunId, status: "interrupt_requested" };
-  }
-
-  async pendingRuntimeRequests(threadId) {
-    return clone(this.runtimeRequests.get(threadId) ?? []);
-  }
-
-  async respondApproval(args) {
-    this.calls.push(["approval", args]);
-    const requests = this.runtimeRequests.get(args.threadId) ?? [];
-    this.runtimeRequests.set(args.threadId, requests.filter(request => request.id !== args.requestId));
-    const thread = this.threads.get(args.threadId);
-    if (thread) {
-      thread.pendingRequestCount = Math.max(0, (thread.pendingRequestCount ?? 0) - 1);
-      for (const item of thread.items) if (item.type === "approval_request" && item.status === "waiting") item.status = "completed";
-    }
-    return { sequence: 1 };
-  }
-}
-
-class FakeWorkspace {
-  constructor() {
-    this.changesResult = { files: [], stats: {} };
-    this.diffs = {};
-  }
-  async snapshot() { return clone(this.changesResult.files); }
-  async changes() { return clone(this.changesResult); }
-  async diff(root, file) { return this.diffs[file] ?? ""; }
-}
-
-function createBridge(overrides = {}) {
-  const t3 = overrides.t3 ?? new FakeT3();
-  const workspace = overrides.workspace ?? new FakeWorkspace();
-  const sent = [];
-  const errors = [];
-  const state = overrides.state ?? normalizeState(null);
-  let now = 1_000;
-  const bridge = new Bridge({
-    t3, workspace, state,
-    save: async () => {},
-    send: async (text) => { sent.push(text); },
-    ownerId: "owner",
-    log: { error: message => errors.push(message) },
-    now: () => now,
-  });
-  return { bridge, t3, workspace, state, sent, errors, setNow: value => { now = value; } };
-}
-
-let inboundCounter = 100;
-function wechat(text, extra = {}) {
-  return {
-    from_user_id: "owner", message_type: 1, message_state: 2, message_id: String(++inboundCounter),
-    context_token: "ctx-token", item_list: [{ type: 1, text_item: { text } }],
-    ...extra,
-  };
-}
-
-function setThreadActive(t3, threadId, patch) {
-  const thread = t3.threads.get(threadId);
-  Object.assign(thread, patch);
-  if (patch.status && ["completed", "failed", "interrupted", "cancelled"].includes(patch.status)) {
-    const run = thread.recentRuns.find(item => item.runId === thread.latestRunId);
-    if (run) { run.status = patch.status; run.completedAt = "2026-12-20T00:01:05.000Z"; }
-    thread.activeRunId = null;
-  }
-}
+import { normalizeState } from "./bridge.mjs";
+import {
+  clone, createBridge, FakeWorkspace, setThreadActive, wechat,
+} from "./bridge-fixture.mjs";
 
 test("路径开头的第一条消息登记项目并原样创建线程", async () => {
   const { bridge, t3, sent } = createBridge();
-  const directory = mkdtempSync(join(tmpdir(), "wx-bridge-"));
+  const tempRoot = process.platform === "win32"
+    ? "C:\\temp"
+    : join(homedir(), "temp");
+  const projectTemp = join(tempRoot, "HCI-FinalProject-T3-Weixin");
+  mkdirSync(projectTemp, { recursive: true });
+  const directory = mkdtempSync(join(projectTemp, "wx-bridge-test-"));
   try {
     const task = `${directory} 修复登录\n  保留缩进`;
     await bridge.handleMessage(wechat(task));
@@ -208,11 +25,12 @@ test("路径开头的第一条消息登记项目并原样创建线程", async ()
     assert.equal(launch.message, "修复登录\n  保留缩进");
     assert.equal(launch.runtimeMode, "approval-required");
     assert.deepEqual(launch.modelSelection, { instanceId: "claudeAgent", model: "claude-opus-5-5" });
-    assert.equal(sent.length, 0);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /会话 000001 已受理$/);
     assert.equal(bridge.state.activeProjectId, project.id);
     assert.equal(Object.keys(bridge.state.threads).length, 1);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmdirSync(directory);
   }
 });
 
@@ -225,8 +43,9 @@ test("存在当前会话时普通消息直接续聊，无需命令", async () =>
   const send = t3.calls.find(call => call[0] === "send")[1];
   assert.equal(send.threadId, threadId);
   assert.equal(send.message, "请说明修改了哪些行\n第二行");
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 3);
   assert.match(sent[0], /当前项目：Reya/);
+  assert.deepEqual(sent.slice(1), Array(2).fill("会话 000001 已受理"));
 });
 
 test("同一消息 ID 重放只处理一次", async () => {
@@ -346,7 +165,7 @@ test("等待提问时微信回复直接回答问题", async () => {
   assert.equal(sent.at(-1), "你选择了蓝色。");
 });
 
-test("简短续聊只返回一条最终回复，不发送受理与执行中消息", async () => {
+test("简短续聊发出受理回执和最终回复", async () => {
   const { bridge, t3, state, sent, setNow } = createBridge();
   await bridge.handleMessage(wechat("/project Reya"));
   await bridge.handleMessage(wechat("/new 先完成一轮"));
@@ -356,15 +175,16 @@ test("简短续聊只返回一条最终回复，不发送受理与执行中消�
   await bridge.pollThreads();
   const before = sent.length;
   await bridge.handleMessage(wechat("你好"));
-  assert.equal(sent.length, before);
+  assert.equal(sent.length, before + 1);
+  assert.match(sent.at(-1), /会话 000001 已受理$/);
   setThreadActive(t3, threadId, { status: "running" });
   setNow(10_000);
   await bridge.pollThreads();
-  assert.equal(sent.length, before);
+  assert.equal(sent.length, before + 1);
   thread.items.push({ position: t3.nextPosition(thread), type: "assistant_message", status: "completed", text: "你好，需要我做什么？", runId: thread.latestRunId });
   setThreadActive(t3, threadId, { status: "completed" });
   await bridge.pollThreads();
-  assert.equal(sent.length, before + 1);
+  assert.equal(sent.length, before + 2);
   assert.equal(sent.at(-1), "你好，需要我做什么？");
 });
 

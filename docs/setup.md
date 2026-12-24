@@ -79,7 +79,7 @@ macOS：
 两个平台都先安装二维码和本地拼音依赖并运行配置检查，再扫码绑定：
 
 ```bash
-npm install --prefix weixin-runtime --no-save --no-package-lock qrcode@1.5.4 pinyin-pro@3.29.5
+npm ci
 node direct/weixin.mjs check
 node direct/weixin.mjs login
 ```
@@ -129,7 +129,7 @@ chmod +x direct/start.sh direct/stop.sh
 
 ### 消息与进度
 
-- 普通消息与 `/new <任务>` 提交后不发送受理、执行回执，直接等待结果。简短对话没有命令执行和文件改动时，只发送 Agent 的最终回复。
+- T3 确认接收普通消息或 `/new <任务>` 后，微信收到带会话短号的受理回执。T3 明确报告排队或执行时，回执会显示对应状态。受理后才确认排队时，微信会补发一次排队提醒。简短对话没有命令执行和文件改动时，结果消息直接显示 Agent 的最终回复。
 - 任务包含命令执行或文件改动时，同一条完成消息附命令数量与结果、本次任务改动文件以及最终回复。
 - 线程执行超过 30 秒仍未结束时推送一次进度；等待回答、等待审批、失败与停止会立即推送。
 - 等待回答时，直接回复微信消息即可提交答案；多个问题按顺序每行回答一个，提交后不发送额外确认。
@@ -139,7 +139,13 @@ chmod +x direct/start.sh direct/stop.sh
 
 ## 授权、去重与恢复
 
-绑定时返回的 `ilink_user_id` 作为唯一授权身份，其他微信身份的消息不会触发 T3 操作。`message_id` 与长轮询游标保存在 `data/direct-state.json`，重启后沿用；T3 创建与发送请求携带由消息 ID 生成的 `clientRequestId`。网关重启后会对未结束的会话重新查询 T3 状态并恢复通知。
+只有绑定的微信身份可以触发 T3 操作。网关从 `data/direct-state.json` 恢复已接收的消息和待发送的通知，重启时请保留该文件和账号数据。使用原版 T3 时，如果创建或续聊的结果未知，且原令牌已不可用，发送 `/status` 查看待核实的请求，再到 T3 确认结果。结果未知的审批、回答和停止请求也应在 T3 核实。
+
+使用扩展版 T3 时，可在 `direct/config.json` 加入 `"t3McpIntegrationId": "weixin-bridge"`。为该网关选择固定的集成标识，重启时继续使用。签发集成令牌的本机 T3 CLI 与提供 MCP 地址的 T3 服务需使用同一个 T3 主目录。网关在创建或续聊前检查请求查询能力。项目操作、读取和控制继续使用原有接口。
+
+微信已接收通知但确认丢失时，该通知可能重复。每个文本分片在重试时沿用同一个客户端标识。
+
+参见[直连网关架构](../docs/direct/)。
 
 审批通过 T3 本机 HTTP 线程快照读取待处理请求编号，再通过 T3 WebSocket `orchestration.dispatchCommand` 提交 `runtime-request.respond`；两种调用都使用 `t3 auth session issue` 签发的短期令牌。
 
@@ -150,13 +156,13 @@ chmod +x direct/start.sh direct/stop.sh
 Windows PowerShell：
 
 ```powershell
-node --test direct\policy.test.mjs direct\bridge.test.mjs direct\voice.test.mjs
+npm test
 ```
 
 macOS：
 
 ```bash
-node --test direct/policy.test.mjs direct/bridge.test.mjs direct/voice.test.mjs
+npm test
 ```
 
 真实微信联调记录见[验收记录](../evidence/acceptance.md)，macOS 配置预检见 [macOS 配置验证](../evidence/macos-setup.md)。

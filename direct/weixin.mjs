@@ -1,49 +1,30 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { authorize } from "./authorize.mjs";
 import { Bridge, normalizeState } from "./bridge.mjs";
-import { splitMessage } from "./policy.mjs";
+import { saveFile } from "./state-store.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createT3 } from "./t3.mjs";
 import { createWorkspace } from "./workspace.mjs";
 
 const require = createRequire(import.meta.url);
-const qrcode = require("../weixin-runtime/node_modules/qrcode");
+const qrcode = require("qrcode");
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = join(here, "../data");
 const accountPath = join(dataDir, "account.json");
 const statePath = join(dataDir, "direct-state.json");
+const grantPath = join(dataDir, "t3-grant.json");
 const apiRoot = "https://ilinkai.weixin.qq.com";
 const clientVersion = "132106";
 const channelVersion = "2.4.10";
 const baseInfo = { channel_version: channelVersion, bot_agent: "T3Bridge/0.2.0" };
 
-async function saveFile(path, value) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
-  await rename(temporary, path);
-}
-
 async function load(path, fallback) {
   try { return JSON.parse(await readFile(path, "utf8")); }
   catch (error) { if (error.code === "ENOENT") return fallback; throw error; }
-}
-
-async function loadConfig() {
-  let config;
-  try {
-    config = JSON.parse(await readFile(join(here, "config.json"), "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      throw new Error("缺少 direct/config.json，请从 direct/config.macos.example.json（macOS）或 direct/config.example.json（Windows）复制后填写");
-    }
-    throw new Error(`direct/config.json 解析失败：${error.message}`);
-  }
-  if (!config.t3Executable || !config.t3McpUrl) throw new Error("direct/config.json 需要填写 t3Executable 和 t3McpUrl");
-  return config;
 }
 
 function headers(authToken) {
@@ -103,30 +84,58 @@ async function login() {
   throw new Error("微信绑定超时");
 }
 
-const grantPath = join(dataDir, "t3-grant.json");
+async function loadConfig() {
+  let config;
+  try {
+    config = JSON.parse(await readFile(join(here, "config.json"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error("缺少 direct/config.json，请从 direct/config.macos.example.json（macOS）或 direct/config.example.json（Windows）复制后填写");
+    }
+    throw new Error(`direct/config.json 解析失败：${error.message}`);
+  }
+  if (!config.t3Executable || !config.t3McpUrl) throw new Error("direct/config.json 需要填写 t3Executable 和 t3McpUrl");
+  const integrationId = config.t3McpIntegrationId;
+  if (integrationId !== undefined && !isIntegrationId(integrationId)) {
+    throw new Error("t3McpIntegrationId 需为非空且首尾无空白的集成标识");
+  }
+  return { ...config, integrationId };
+}
+
+function isIntegrationId(id) {
+  return typeof id === "string" && id.length > 0 && id === id.trim();
+}
+
+// 通过 OAuth 授权的令牌优先用于 MCP 调用；未授权时回退到 T3 CLI 签发的短期会话令牌。
+function readGrant(config) {
+  return async () => {
+    const ownerId = (await load(accountPath, null))?.ownerId;
+    const grant = await load(grantPath, null);
+    if (!ownerId || grant?.ownerId !== ownerId || grant.mcpUrl !== config.t3McpUrl) return "";
+    if (grant.expiresAt && grant.expiresAt <= Date.now()) return "";
+    return grant.token;
+  };
+}
 
 async function bridgeClient(config) {
-  const ownerId = (await load(accountPath, null))?.ownerId;
   return createT3({
     executable: config.t3Executable, mcpUrl: config.t3McpUrl,
-    readGrant: async () => {
-      const grant = await load(grantPath, null);
-      if (!ownerId || grant?.ownerId !== ownerId || grant.mcpUrl !== config.t3McpUrl) return "";
-      if (grant.expiresAt && grant.expiresAt <= Date.now()) return "";
-      return grant.token;
-    },
+    integrationId: config.integrationId, readGrant: readGrant(config),
   });
 }
 
 async function authorizeBridge() {
-  const { t3Executable: executable, t3McpUrl: mcpUrl } = await loadConfig();
+  const config = await loadConfig();
   const ownerId = (await load(accountPath, null))?.ownerId;
   if (!ownerId) throw new Error("请先绑定微信");
-  const link = await authorize(mcpUrl, async (token, ttl) => {
-    const client = createT3({ executable, mcpUrl, readGrant: async () => token });
+  const link = await authorize(config.t3McpUrl, async (token, ttl) => {
+    const client = createT3({
+      executable: config.t3Executable, mcpUrl: config.t3McpUrl,
+      integrationId: config.integrationId, readGrant: async () => token,
+    });
     const { runtimeMode } = await client.capabilities();
     if (!runtimeMode) throw new Error("未取得 T3 运行权限");
-    await saveFile(grantPath, { ownerId, mcpUrl, token, expiresAt: ttl ? Date.now() + ttl * 1000 : null });
+    await saveFile(grantPath, { ownerId, mcpUrl: config.t3McpUrl, token, expiresAt: ttl ? Date.now() + ttl * 1000 : null });
     return runtimeMode;
   });
   console.log(link);
@@ -151,78 +160,74 @@ async function check() {
   console.log(account ? "微信：已绑定" : "微信：尚未绑定，请执行 node direct/weixin.mjs login");
 }
 
+async function sendText(account, contextToken, text, deliveryId) {
+  if (!contextToken) throw new Error("WeChat context token is unavailable");
+  const result = await post(account.baseUrl, "/ilink/bot/sendmessage", {
+    msg: {
+      from_user_id: "", to_user_id: account.ownerId, client_id: deliveryId,
+      message_type: 2, message_state: 2, context_token: contextToken,
+      item_list: [{ type: 1, text_item: { text } }],
+    },
+    base_info: baseInfo,
+  }, account.botToken);
+  if (!result.message_id) throw new Error("WeChat delivery was unconfirmed");
+}
+
+async function pollWeixin(account, bridge) {
+  const batch = await post(account.baseUrl, "/ilink/bot/getupdates", {
+    get_updates_buf: bridge.state.cursor, base_info: baseInfo,
+  }, account.botToken, 50_000);
+  for (const message of batch.msgs ?? []) {
+    await bridge.handleMessage(message);
+  }
+  await bridge.advanceCursor(batch.get_updates_buf);
+}
+
+async function runLoop(operation, successDelay) {
+  while (true) {
+    const delay = await runIteration(operation, successDelay);
+    await sleep(delay);
+  }
+}
+
+async function runIteration(operation, successDelay) {
+  try {
+    await operation();
+    return successDelay;
+  } catch (error) {
+    return await loopFailure(error, successDelay);
+  }
+}
+
+function loopFailure(error, successDelay) {
+  if (!successDelay && error.name === "TimeoutError") return 0;
+  console.error(error.message);
+  return 3_000;
+}
+
 async function serve() {
   const config = await loadConfig();
   const account = await load(accountPath, null);
   if (!account) throw new Error("请先执行 login 绑定微信");
   const t3 = await bridgeClient(config);
-  const workspace = createWorkspace();
-  let receiveContextToken = "";
-  async function sendText(recipient, contextToken, text) {
-    const result = await post(account.baseUrl, "/ilink/bot/sendmessage", {
-      msg: {
-        from_user_id: "", to_user_id: recipient, client_id: randomUUID(), message_type: 2, message_state: 2,
-        context_token: contextToken, item_list: [{ type: 1, text_item: { text: text.slice(0, 1_500) } }],
-      },
-      base_info: baseInfo,
-    }, account.botToken);
-    if (!result.message_id) throw new Error("微信未确认消息送达");
-  }
   const state = normalizeState(await load(statePath, null));
-  let saveChain = Promise.resolve();
-  let bridge;
-  const save = () => {
-    saveChain = saveChain.then(() => saveFile(statePath, bridge.state)).catch(error => {
-      console.error(`保存状态失败：${error.message}`);
-    });
-    return saveChain;
-  };
-  bridge = new Bridge({
-    t3, workspace, state, save, ownerId: account.ownerId, log: console,
-    send: async (text) => {
-      const contextToken = bridge.state.contextToken || receiveContextToken;
-      if (!contextToken) throw new Error("缺少微信会话上下文");
-      for (const chunk of splitMessage(text)) {
-        if (!chunk.trim()) continue;
-        await sendText(account.ownerId, contextToken, chunk);
-      }
-    },
+  const bridge = new Bridge({
+    t3, workspace: createWorkspace(), state, ownerId: account.ownerId,
+    independentDelivery: true,
+    save: snapshot => saveFile(statePath, snapshot),
+    send: (text, id) => sendText(account, state.contextToken, text, id),
   });
-
-  const messageLoop = async () => {
-    while (true) {
-      try {
-        const batch = await post(account.baseUrl, "/ilink/bot/getupdates", { get_updates_buf: bridge.state.cursor, base_info: baseInfo }, account.botToken, 50_000);
-        for (const message of batch.msgs ?? []) {
-          if (message.from_user_id === account.ownerId && message.context_token) receiveContextToken = message.context_token;
-          await bridge.handleMessage(message);
-        }
-        if (batch.get_updates_buf) {
-          bridge.state.cursor = batch.get_updates_buf;
-          await bridge.save();
-        }
-      } catch (error) {
-        if (error.name === "TimeoutError") continue;
-        console.error(`微信长轮询失败：${error.message}`);
-        await new Promise(resolveSleep => setTimeout(resolveSleep, 3_000));
-      }
-    }
-  };
-
-  const threadLoop = async () => {
-    while (true) {
-      try {
-        await bridge.pollThreads();
-      } catch (error) {
-        console.error(`线程轮询失败：${error.message}`);
-      }
-      await new Promise(resolveSleep => setTimeout(resolveSleep, 1_500));
-    }
-  };
-
-  await post(account.baseUrl, "/ilink/bot/msg/notifystart", { base_info: baseInfo }, account.botToken);
-  console.log("微信桥接已启动");
-  await Promise.all([messageLoop(), threadLoop()]);
+  await post(account.baseUrl, "/ilink/bot/msg/notifystart", {
+    base_info: baseInfo,
+  }, account.botToken);
+  console.log("WeChat gateway listening");
+  await bridge.recoverPending();
+  await Promise.all([
+    runLoop(() => pollWeixin(account, bridge), 0),
+    runLoop(() => bridge.pollThreads(), 1_500),
+    runLoop(() => bridge.recoverPending(), 1_500),
+    runLoop(() => bridge.flushNotifications(), 1_500),
+  ]);
 }
 
 const command = process.argv[2];
