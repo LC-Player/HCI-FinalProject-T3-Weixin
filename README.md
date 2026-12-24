@@ -1,6 +1,6 @@
 # 微信控制 T3 Code
 
-授权用户通过微信 ClawBot 私聊操作本机 T3 Code 的会话：指定或登记本机项目、发起任务、续聊、查看执行状态与工作区改动、回答 Agent 提问、处理审批并停止任务。运行入口为[微信直连程序](direct/README.md)。
+授权用户通过微信 ClawBot 私聊操作本机 T3 Code 的会话：指定或登记本机项目、发起任务、续聊、查看执行状态与工作区改动、回答 Agent 提问、处理审批并停止任务。
 
 ## 结构
 
@@ -26,11 +26,12 @@ flowchart LR
 
 ## 启动
 
-1. 按[运行说明](direct/README.md)配置 `direct/config.json`。
-2. 执行 `node direct/weixin.mjs login`，用微信 ClawBot 扫码绑定。
-3. 执行 `& .\direct\start.ps1`，在 ClawBot 私聊发送 `/project <名称或本机路径>` 选择项目，再直接发送任务；也可在消息开头写本机路径，例如 `C:\projects\Reya 修复登录校验`。
+1. 按[运行说明](docs/setup.md)配置 `direct/config.json`（macOS 可参考 `direct/config.macos.example.json`）。
+2. 在仓库根目录执行 `npm ci`（首次或依赖变更时用 `npm install`）安装二维码与拼音依赖。
+3. 执行 `node direct/weixin.mjs check` 检查 T3 配置，再执行 `node direct/weixin.mjs login`，用微信 ClawBot 扫码绑定。
+4. Windows 执行 `& .\direct\start.ps1`，macOS 执行 `./direct/start.sh`。在 ClawBot 私聊说“菜单”，按[语音操作说明](docs/setup.md#语音操作)选择项目、模型并新建会话。也可以发送 `/project <名称或本机路径>` 选择项目，再直接发送任务；也可在消息开头写本机路径，例如 `C:\projects\Reya 修复登录校验` 或 `/Users/you/projects/Reya 修复登录校验`。
 
-详细命令、权限流和工作区查看方式见[运行说明](direct/README.md)。
+详细命令、权限流和工作区查看方式见[运行说明](docs/setup.md)。
 
 ## 文档
 

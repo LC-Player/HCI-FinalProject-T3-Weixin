@@ -1,12 +1,18 @@
 import { Outbox } from "./outbox.mjs";
 import { Recovery, RecoveryPending } from "./recovery.mjs";
 import { StateStore, StateWriteError } from "./state-store.mjs";
-import { inboundMessageId, parseCommand, textOfWeixin } from "./policy.mjs";
+import {
+  inboundMessageId, isAbsolutePath, parseCommand, stripQuotes, textOfWeixin,
+} from "./policy.mjs";
+import { spokenControl } from "./voice.mjs";
+import { MENU, settingsCommands } from "./settings-commands.mjs";
 
 export { createEmptyState, normalizeState } from "./state.mjs";
 
 export const HELP_TEXT = [
+  MENU,
   "直接发送消息：续聊当前会话；当前项目没有会话时创建新会话。",
+  "/create：手动输入已有目录的绝对路径，登记并切换项目。",
   "/project [名称或路径]：查看或选择项目；提供本机目录路径时会自动登记到 T3。",
   "/new [任务]：在当前项目开始新会话；不带任务时等待下一条消息作为任务。",
   "/threads：列出当前项目的会话。",
@@ -15,6 +21,8 @@ export const HELP_TEXT = [
   "/status：查看当前会话状态与 T3 入口。",
   "/approve [序号|all]：批准当前会话的等待审批项。",
   "/reject [序号] [原因]：拒绝当前会话的等待审批项。",
+  "/effort [档位]：查看或设置模型思考量，例如 /effort high。",
+  "/permissions：设置当前会话和新会话的权限。",
   "/stop：停止当前会话的运行中任务。",
   "/changes：查看项目工作区的文件改动。",
   "/diff <序号或路径> [页码]：查看文件改动内容。",
@@ -33,6 +41,7 @@ import { threadMonitor } from "./thread-monitor.mjs";
 import { webMessageSync } from "./web-message-sync.mjs";
 
 const routedCommands = {
+  create: "promptCreate",
   project: "cmdProject",
   new: "cmdNew",
   threads: "cmdThreads",
@@ -41,6 +50,8 @@ const routedCommands = {
   status: "statusWithRecovery",
   approve: "cmdApprove",
   reject: "cmdReject",
+  effort: "cmdEffort",
+  permissions: "offerPermissions",
   stop: "cmdStop",
   changes: "cmdChanges",
   diff: "cmdDiff",
@@ -73,6 +84,14 @@ function unknownNotice(intent) {
   return `T3 ${kind} ${request}${suffix}。请在 T3 核实此操作的结果。`;
 }
 
+// 语音输入、超时或授权上限的失败需要面向手机的提示，不能只回显原始错误。
+function intentErrorText(error) {
+  if (/above this caller.s .* limit/i.test(error.message)) {
+    return "当前会话权限超过微信端的授权上限。请说“设置工具调用权限”，选“需要审批”后重发消息。如需保留完全访问，请在 T3 桌面端操作。";
+  }
+  return `操作失败：${error.message}`;
+}
+
 export class Bridge {
   constructor({
     t3, workspace, state, save, send, ownerId,
@@ -83,6 +102,7 @@ export class Bridge {
     this.outbox = new Outbox(this.store, send, log, independentDelivery);
     this.recovery = new Recovery(t3, () => this.save());
     this.webPollAfter = new Map();
+    this.dialog = null;
     this.independentDelivery = independentDelivery;
   }
 
@@ -110,7 +130,11 @@ export class Bridge {
   }
 
   async saveInbound(key, id, message) {
-    const intent = { id, text: textOfWeixin(message) };
+    const intent = {
+      id,
+      text: textOfWeixin(message),
+      voice: message.item_list?.some(item => item.type === 3) ?? false,
+    };
     this.state.inbox[key] = intent;
     if (message.context_token) this.state.contextToken = message.context_token;
     await this.save();
@@ -155,7 +179,7 @@ export class Bridge {
       await this.deferIntent(intent);
       return;
     }
-    await this.finishIntent(key, intent, `操作失败：${error.message}`);
+    await this.finishIntent(key, intent, intentErrorText(error));
   }
 
   async deferIntent(intent) {
@@ -243,12 +267,37 @@ export class Bridge {
   }
 
   async routeIntent(intent) {
-    if (!intent.text) return "请发送文字消息。";
+    if (!intent.text) {
+      return "未收到可用文字。请用微信键盘语音输入，发送“菜单”查看说法。";
+    }
     return await this.routeText(intent.text, intent);
   }
 
   async routeText(text, meta) {
+    const previous = this.dialog;
+    this.dialog = null;
+    const control = spokenControl(text);
+    if (control) return this.handleControl(control, previous, meta);
     const command = parseCommand(text);
+    if (previous?.action === "create" && !command?.known) {
+      if (previous.until <= this.now()) return "输入已超时，请重新说“新建项目”。";
+      this.dialog = previous;
+      if (meta?.voice) return "路径不能使用语音，请手动输入或粘贴完整路径，或说“取消”。";
+      const path = stripQuotes(text);
+      if (!isAbsolutePath(path)) return "请发送电脑上已有目录的绝对路径，或说“取消”。";
+      const reply = await this.cmdProject(path);
+      this.dialog = null;
+      return reply;
+    }
+    if (meta?.voice && command) return "语音请使用中文说法，发送“菜单”查看。";
+    if (!command && previous?.action === "effort" && previous.until > this.now()) {
+      const value = text.normalize("NFKC").replace(/[\s,。.!！?？]+/g, "");
+      return this.cmdEffort(value, previous);
+    }
+    if (!command && previous?.until > this.now()) {
+      this.dialog = previous;
+      return previous.choices ? "请说“选第一个”等，或说“取消”。" : "请说“确认" + previous.decision + "”，或说“取消”。";
+    }
     if (!command) return await this.handlePlainMessage(text, meta);
     return await this.routeCommand(command, meta);
   }
@@ -272,5 +321,5 @@ export class Bridge {
 Object.assign(
   Bridge.prototype, projectCommands, providerCommand, taskCommands,
   threadCommands, pendingRequests, controlCommands, workspaceCommands,
-  threadMonitor, terminalNotice, webMessageSync,
+  settingsCommands, threadMonitor, terminalNotice, webMessageSync,
 );

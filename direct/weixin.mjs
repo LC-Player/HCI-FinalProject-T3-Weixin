@@ -3,6 +3,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { authorize } from "./authorize.mjs";
 import { Bridge, normalizeState } from "./bridge.mjs";
 import { saveFile } from "./state-store.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,11 +11,12 @@ import { createT3 } from "./t3.mjs";
 import { createWorkspace } from "./workspace.mjs";
 
 const require = createRequire(import.meta.url);
-const qrcode = require("../weixin-runtime/node_modules/qrcode");
+const qrcode = require("qrcode");
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = join(here, "../data");
 const accountPath = join(dataDir, "account.json");
 const statePath = join(dataDir, "direct-state.json");
+const grantPath = join(dataDir, "t3-grant.json");
 const apiRoot = "https://ilinkai.weixin.qq.com";
 const clientVersion = "132106";
 const channelVersion = "2.4.10";
@@ -82,6 +84,81 @@ async function login() {
   throw new Error("微信绑定超时");
 }
 
+async function loadConfig() {
+  let config;
+  try {
+    config = JSON.parse(await readFile(join(here, "config.json"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error("缺少 direct/config.json，请从 direct/config.macos.example.json（macOS）或 direct/config.example.json（Windows）复制后填写");
+    }
+    throw new Error(`direct/config.json 解析失败：${error.message}`);
+  }
+  if (!config.t3Executable || !config.t3McpUrl) throw new Error("direct/config.json 需要填写 t3Executable 和 t3McpUrl");
+  const integrationId = config.t3McpIntegrationId;
+  if (integrationId !== undefined && !isIntegrationId(integrationId)) {
+    throw new Error("t3McpIntegrationId 需为非空且首尾无空白的集成标识");
+  }
+  return { ...config, integrationId };
+}
+
+function isIntegrationId(id) {
+  return typeof id === "string" && id.length > 0 && id === id.trim();
+}
+
+// 通过 OAuth 授权的令牌优先用于 MCP 调用；未授权时回退到 T3 CLI 签发的短期会话令牌。
+function readGrant(config) {
+  return async () => {
+    const ownerId = (await load(accountPath, null))?.ownerId;
+    const grant = await load(grantPath, null);
+    if (!ownerId || grant?.ownerId !== ownerId || grant.mcpUrl !== config.t3McpUrl) return "";
+    if (grant.expiresAt && grant.expiresAt <= Date.now()) return "";
+    return grant.token;
+  };
+}
+
+async function bridgeClient(config) {
+  return createT3({
+    executable: config.t3Executable, mcpUrl: config.t3McpUrl,
+    integrationId: config.integrationId, readGrant: readGrant(config),
+  });
+}
+
+async function authorizeBridge() {
+  const config = await loadConfig();
+  const ownerId = (await load(accountPath, null))?.ownerId;
+  if (!ownerId) throw new Error("请先绑定微信");
+  const link = await authorize(config.t3McpUrl, async (token, ttl) => {
+    const client = createT3({
+      executable: config.t3Executable, mcpUrl: config.t3McpUrl,
+      integrationId: config.integrationId, readGrant: async () => token,
+    });
+    const { runtimeMode } = await client.capabilities();
+    if (!runtimeMode) throw new Error("未取得 T3 运行权限");
+    await saveFile(grantPath, { ownerId, mcpUrl: config.t3McpUrl, token, expiresAt: ttl ? Date.now() + ttl * 1000 : null });
+    return runtimeMode;
+  });
+  console.log(link);
+}
+
+async function check() {
+  const config = await loadConfig();
+  const t3 = await bridgeClient(config);
+  const version = await t3.version();
+  const capabilities = await t3.capabilities();
+  const projects = await t3.projectList();
+  const account = await load(accountPath, null);
+  const providers = (capabilities.providers ?? [])
+    .filter(provider => (provider.models?.length ?? 0) > 0 &&
+      !(provider.constraints ?? []).some(constraint => /disabled/i.test(String(constraint))))
+    .map(provider => `${provider.displayName ?? provider.providerInstanceId}(${provider.models.length})`);
+  console.log(`MCP 权限上限：${capabilities.runtimeMode}`);
+  console.log(`T3 版本：${version}`);
+  console.log(`T3 MCP：${config.t3McpUrl} 连接成功`);
+  console.log(`可用 Provider：${providers.join("、") || "无"}`);
+  console.log(`T3 项目：${projects.length} 个`);
+  console.log(account ? "微信：已绑定" : "微信：尚未绑定，请执行 node direct/weixin.mjs login");
+}
 
 async function sendText(account, contextToken, text, deliveryId) {
   if (!contextToken) throw new Error("WeChat context token is unavailable");
@@ -128,26 +205,11 @@ function loopFailure(error, successDelay) {
   return 3_000;
 }
 
-async function loadConfig() {
-  const config = await load(join(here, "config.json"), {});
-  if (!config.t3Executable || !config.t3McpUrl) {
-    throw new Error("Set t3Executable and t3McpUrl in direct/config.json");
-  }
-  const integrationId = config.t3McpIntegrationId;
-  if (integrationId !== undefined && !isIntegrationId(integrationId)) {
-    throw new Error("t3McpIntegrationId must be a nonempty integration ID");
-  }
-  return { ...config, integrationId };
-}
-
 async function serve() {
   const config = await loadConfig();
   const account = await load(accountPath, null);
-  if (!account) throw new Error("Run the WeChat login command first");
-  const t3 = createT3({
-    executable: config.t3Executable, mcpUrl: config.t3McpUrl,
-    integrationId: config.integrationId,
-  });
+  if (!account) throw new Error("请先执行 login 绑定微信");
+  const t3 = await bridgeClient(config);
   const state = normalizeState(await load(statePath, null));
   const bridge = new Bridge({
     t3, workspace: createWorkspace(), state, ownerId: account.ownerId,
@@ -168,10 +230,15 @@ async function serve() {
   ]);
 }
 
-function isIntegrationId(id) {
-  return typeof id === "string" && id.length > 0 && id === id.trim();
-}
-
-if (process.argv[2] === "login") await login();
-else if (process.argv[2] === "serve") await serve();
-else console.log("用法：node weixin.mjs login|serve");
+const command = process.argv[2];
+if (command === "authorize") await authorizeBridge();
+else if (command === "login") await login();
+else if (command === "serve") await serve();
+else if (command === "check") {
+  try {
+    await check();
+  } catch (error) {
+    console.error(`检查失败：${error.message}`);
+    process.exitCode = 1;
+  }
+} else console.log("用法：node weixin.mjs login|authorize|check|serve");

@@ -11,7 +11,7 @@ function cleanErrorText(text, fallback) {
   return (value || fallback).slice(0, 500);
 }
 
-export function createT3({ executable, mcpUrl, integrationId }) {
+export function createT3({ executable, mcpUrl, integrationId, readGrant }) {
   const baseUrl = new URL(mcpUrl).origin;
   let apiToken = "";
   let apiTokenExpiresAt = 0;
@@ -52,10 +52,81 @@ export function createT3({ executable, mcpUrl, integrationId }) {
   const {
     callTool, callControl, callMutation, prepareMutation,
     canReplayMutation, lookupMutation,
-  } = createMutationClient({ run, mcpUrl, integrationId });
+  } = createMutationClient({ run, mcpUrl, integrationId, readGrant });
+
+  async function dispatchCommand(command) {
+    if (typeof globalThis.WebSocket !== "function") throw new Error("发送 T3 指令需要 Node.js 22 及以上版本");
+    let ticket;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(`${baseUrl}/api/auth/websocket-ticket/rpc`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${await getApiToken()}`, "content-type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 401 && attempt === 0) {
+        apiToken = "";
+        apiTokenExpiresAt = 0;
+        continue;
+      }
+      if (!response.ok) throw new Error(`T3 指令通道 HTTP ${response.status}`);
+      ticket = (await response.json()).ticket;
+      break;
+    }
+    if (!ticket) throw new Error("T3 未返回 WebSocket 票据");
+    const originUrl = new URL(baseUrl);
+    const query = new URLSearchParams({
+      frameParts: "1",
+      ackWindow: "4",
+      orchestrationProtocol: "2",
+      clientCapabilities: "settingsSecretReferences,httpUsageLimitSources",
+      wsTicket: ticket,
+    });
+    const socketUrl = `${originUrl.protocol === "https:" ? "wss:" : "ws:"}//${originUrl.host}/ws?${query}`;
+    return await new Promise((resolve, reject) => {
+      const socket = new WebSocket(socketUrl);
+      let settled = false;
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { socket.close(); } catch { /* 连接已关闭 */ }
+        if (error) reject(error); else resolve(value);
+      };
+      const timer = setTimeout(() => finish(new Error("T3 指令超时")), WS_TIMEOUT_MS);
+      const rpcId = 1;
+      socket.addEventListener("open", () => {
+        const payload = { ...command, commandId: randomUUID() };
+        socket.send(JSON.stringify({ _tag: "Request", id: rpcId, tag: "orchestration.dispatchCommand", payload, headers: [] }));
+      });
+      socket.addEventListener("message", event => {
+        let message;
+        try { message = JSON.parse(String(event.data)); } catch { return; }
+        if (message._tag === "Ping") {
+          socket.send(JSON.stringify({ _tag: "Pong" }));
+          return;
+        }
+        if (message._tag !== "Exit" || message.requestId !== rpcId) return;
+        if (message.exit?._tag === "Success") {
+          finish(null, message.exit.value ?? {});
+          return;
+        }
+        const cause = message.exit?.cause?.[0];
+        const failure = cause?.error ?? cause?.defect ?? cause;
+        const text = failure?.message ?? failure?.detail ?? (typeof failure === "string" ? failure : JSON.stringify(failure));
+        finish(new Error(text || "T3 拒绝了指令"));
+      });
+      socket.addEventListener("error", () => finish(new Error("无法连接 T3 指令通道")));
+      socket.addEventListener("close", event => { if (!settled) finish(new Error(`T3 指令通道已关闭（${event.code}）`)); });
+    });
+  }
 
   return {
     callTool, prepareMutation, canReplayMutation, lookupMutation,
+
+    async version() {
+      return (await run(["--version"])).trim();
+    },
 
     async projectList() {
       const projects = [];
@@ -115,6 +186,21 @@ export function createT3({ executable, mcpUrl, integrationId }) {
       return callControl("t3_thread_interrupt", { threadId, stop, ...(reason ? { reason } : {}), ...(clientRequestId ? { clientRequestId } : {}) });
     },
 
+    configureThread(threadId, modelSelection) {
+      return callTool("t3_thread_configure", { threadId, ...(modelSelection ? { modelSelection } : {}) });
+    },
+
+    setRuntimeMode(threadId, runtimeMode) {
+      return dispatchCommand({ type: "thread.runtime-mode.set", threadId, runtimeMode });
+    },
+
+    respondApproval({ threadId, requestId, decision, feedback }) {
+      return dispatchCommand({
+        type: "runtime-request.respond", threadId, requestId, decision,
+        ...(feedback ? { feedback } : {}),
+      });
+    },
+
     async pendingRuntimeRequests(threadId) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -140,80 +226,6 @@ export function createT3({ executable, mcpUrl, integrationId }) {
         }
       }
       throw new Error("T3 审批状态读取失败");
-    },
-
-    async respondApproval({ threadId, requestId, decision, feedback }) {
-      if (typeof globalThis.WebSocket !== "function") throw new Error("处理微信审批需要 Node.js 22 及以上版本");
-      let ticket;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const response = await fetch(`${baseUrl}/api/auth/websocket-ticket/rpc`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${await getApiToken()}`, "content-type": "application/json" },
-          body: "{}",
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (response.status === 401 && attempt === 0) {
-          apiToken = "";
-          apiTokenExpiresAt = 0;
-          continue;
-        }
-        if (!response.ok) throw new Error(`T3 审批通道 HTTP ${response.status}`);
-        ticket = (await response.json()).ticket;
-        break;
-      }
-      if (!ticket) throw new Error("T3 未返回 WebSocket 票据");
-      const originUrl = new URL(baseUrl);
-      const query = new URLSearchParams({
-        frameParts: "1",
-        ackWindow: "4",
-        orchestrationProtocol: "2",
-        clientCapabilities: "settingsSecretReferences,httpUsageLimitSources",
-        wsTicket: ticket,
-      });
-      const socketUrl = `${originUrl.protocol === "https:" ? "wss:" : "ws:"}//${originUrl.host}/ws?${query}`;
-      return await new Promise((resolve, reject) => {
-        const socket = new WebSocket(socketUrl);
-        let settled = false;
-        const finish = (error, value) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          try { socket.close(); } catch { /* 连接已关闭 */ }
-          if (error) reject(error); else resolve(value);
-        };
-        const timer = setTimeout(() => finish(new Error("T3 审批请求超时")), WS_TIMEOUT_MS);
-        const rpcId = 1;
-        socket.addEventListener("open", () => {
-          const payload = {
-            type: "runtime-request.respond",
-            commandId: randomUUID(),
-            threadId,
-            requestId,
-            decision,
-            ...(feedback ? { feedback } : {}),
-          };
-          socket.send(JSON.stringify({ _tag: "Request", id: rpcId, tag: "orchestration.dispatchCommand", payload, headers: [] }));
-        });
-        socket.addEventListener("message", event => {
-          let message;
-          try { message = JSON.parse(String(event.data)); } catch { return; }
-          if (message._tag === "Ping") {
-            socket.send(JSON.stringify({ _tag: "Pong" }));
-            return;
-          }
-          if (message._tag !== "Exit" || message.requestId !== rpcId) return;
-          if (message.exit?._tag === "Success") {
-            finish(null, message.exit.value ?? {});
-            return;
-          }
-          const cause = message.exit?.cause?.[0];
-          const failure = cause?.error ?? cause?.defect ?? cause;
-          const text = failure?.message ?? failure?.detail ?? (typeof failure === "string" ? failure : JSON.stringify(failure));
-          finish(new Error(text || "T3 拒绝了审批请求"));
-        });
-        socket.addEventListener("error", () => finish(new Error("无法连接 T3 审批通道")));
-        socket.addEventListener("close", event => { if (!settled) finish(new Error(`T3 审批通道已关闭（${event.code}）`)); });
-      });
     },
   };
 }

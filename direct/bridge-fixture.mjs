@@ -76,12 +76,28 @@ class FakeT3 {
 
   async capabilities() {
     return {
+      runtimeMode: "full-access",
       providers: [
         { providerInstanceId: "codex", displayName: "Codex", models: [], constraints: ["Provider instance is disabled."] },
         { providerInstanceId: "claudeAgent", displayName: "Claude", models: [{ id: "claude-opus-5-5" }, { id: "claude-haiku-5-5" }], constraints: [] },
         { providerInstanceId: "opencode", displayName: "OpenCode", models: [{ id: "opencode/big-pickle" }, { id: "opencode/deepseek-v4.1-flash-free" }], constraints: [] },
       ],
     };
+  }
+
+  async configureThread(threadId, selection) {
+    const thread = this.threads.get(threadId);
+    if (selection) {
+      thread.providerInstanceId = selection.instanceId;
+      thread.model = selection.model;
+      thread.options = selection.options;
+    }
+    return { threadId, runtimeMode: thread.runtimeMode,
+      modelSelection: { instanceId: thread.providerInstanceId, model: thread.model, options: thread.options } };
+  }
+
+  async setRuntimeMode(threadId, mode) {
+    this.threads.get(threadId).runtimeMode = mode;
   }
 
   async launchThread(args) {
@@ -91,7 +107,7 @@ class FakeT3 {
     const thread = {
       threadId, projectId: args.projectId, title: args.title, link: `https://app.t3.codes/threads/env/${encodeURIComponent(threadId)}`,
       status: "preparing", providerInstanceId: args.modelSelection.instanceId, model: args.modelSelection.model,
-      runtimeMode: args.runtimeMode, pendingRequestCount: 0, latestRunId: runId, activeRunId: runId, runCount: 1,
+      options: args.modelSelection.options, runtimeMode: args.runtimeMode, pendingRequestCount: 0, latestRunId: runId, activeRunId: runId, runCount: 1,
       itemCount: 1, recentRuns: [{ runId, ordinal: 1, status: "running", requestedAt: "2026-12-20T00:00:00.000Z", startedAt: "2026-12-20T00:00:00.000Z", completedAt: null }],
       items: [{ position: 0, type: "user_message", status: "completed", text: args.message, runId }],
     };

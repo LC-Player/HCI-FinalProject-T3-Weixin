@@ -3,7 +3,7 @@ import { win32 } from "node:path";
 export const MAX_MESSAGE_LENGTH = 20_000;
 export const WECHAT_CHUNK_LENGTH = 1_400;
 export const TERMINAL_STATUSES = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-export const KNOWN_COMMANDS = new Set(["help", "project", "new", "threads", "use", "provider", "status", "stop", "changes", "diff", "approve", "reject"]);
+export const KNOWN_COMMANDS = new Set(["help", "create", "project", "new", "threads", "use", "provider", "status", "effort", "permissions", "stop", "changes", "diff", "approve", "reject"]);
 
 const STATUS_LABELS = {
   idle: "空闲",
@@ -26,7 +26,10 @@ export function inboundMessageId(message, ownerId, seen) {
 }
 
 export function textOfWeixin(message) {
-  return (message.item_list ?? []).filter(item => item.type === 1).map(item => item.text_item?.text ?? "").join("\n").trim();
+  const items = message.item_list ?? [];
+  const voice = items.find(item => item.type === 3);
+  if (voice) return items.length === 1 ? (voice.voice_item?.text ?? "").trim() : "";
+  return items.filter(item => item.type === 1).map(item => item.text_item?.text ?? "").join("\n").trim();
 }
 
 export function stripQuotes(value) {

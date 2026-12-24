@@ -2,7 +2,7 @@
 
 ## 目标与范围
 
-目标用户是离开工位后仍需跟进本机 T3 Code 任务的开发者。交付范围为一位授权微信用户、一台运行 T3 Code 0.1.15 的 Windows 主机、微信 ClawBot 私聊渠道，以及与 T3 已登记工作区的联调。
+目标用户是离开工位后仍需跟进本机 T3 Code 任务的开发者。交付范围为一位授权微信用户、一台运行 T3 Code 0.1.15 的 Windows 或 macOS 主机、微信 ClawBot 私聊渠道，以及与 T3 已登记工作区的联调。
 
 微信端负责接收任务、展示必要进展与结果、回答 Agent 提问、查看工作区改动并停止运行。Provider 登录、项目工作区、模型目录与权限审批由 T3 负责。
 
@@ -36,7 +36,7 @@
 | `/new [任务]` | 在当前项目创建新线程；不带任务时把下一条普通消息作为任务 |
 | `/threads` | 列出当前项目最近 10 个线程、短编号与状态 |
 | `/use <序号或编号>` | 切换当前会话，并同步当前项目 |
-| `/provider [名称] [模型]` | 从 T3 `orchestrator_capabilities` 读取可用 Provider 与模型并选择新会话所用配置 |
+| `/provider [名称] [模型]` | 从 T3 `orchestrator_capabilities` 读取可用 Provider 与模型，通过 `t3_thread_configure` 更新当前线程，并保存新会话默认值 |
 | `/status` | 读取 T3 当前线程，显示状态、模型、最近步骤、等待事项与线程链接 |
 | `/approve [序号\|all]` | 读取待处理审批并提交 `accept` 决定 |
 | `/reject [序号] [原因]` | 读取待处理审批并提交 `decline` 决定与可选反馈 |
@@ -45,7 +45,7 @@
 | `/diff <序号或路径> [页码]` | 读取指定文件相对 `HEAD` 的差异，未跟踪文件生成新增差异，长差异分页 |
 | `/help` | 显示命令说明 |
 
-新会话的 Provider/模型优先级依次为 T3 项目默认模型、`/provider` 的选择、T3 返回的首个可用 Provider 的模型。`/provider` 选择会持久化，后续 `/new` 沿用。
+新会话的 Provider/模型优先级依次为 已保存的模型选择、T3 项目默认模型、T3 返回的首个可用 Provider 的模型。`/provider` 选择会持久化，后续 `/new` 沿用。
 
 ## 部署与模块
 
@@ -54,7 +54,7 @@ flowchart TB
     subgraph Phone[手机微信]
         W[ClawBot 私聊]
     end
-    subgraph Host[Windows 主机]
+    subgraph Host[本机 Windows 或 macOS]
         subgraph Bridge[微信直连网关]
             WX[weixin.mjs\n扫码登录 长轮询 发送消息]
             BR[bridge.mjs\n会话路由 事件通知]
@@ -85,7 +85,7 @@ flowchart TB
 
 ## T3 接口
 
-锁定版本：T3 Code 0.1.15。网关使用 T3 已有入口：
+锁定版本：T3 Code 0.1.15；macOS 兼容性预检使用 T3 0.1.17，正式验收仍需在锁定的版本上重新确认。网关使用 T3 已有入口：
 
 - `t3 auth session issue --subject mcp-client --scope orchestration:read --scope orchestration:operate --ttl 5m --token-only` 获取 MCP 访问令牌；`--subject weixin-bridge` 获取审批通道令牌。
 - MCP 工具：`t3_project_list`、`t3_project_read`、`orchestrator_capabilities`、`t3_thread_launch`、`t3_thread_send`、`t3_thread_read`、`t3_thread_list`、`t3_thread_interrupt`、`t3_pending_request`。
@@ -163,7 +163,7 @@ T3 线程状态包括 `preparing`、`starting`、`queued`、`running`、`waiting
 
 ## 权限与审批流
 
-新线程使用 `approval-required` 权限模式创建。提问通过外部 MCP `t3_pending_request respond` 回答，审批通过 T3 本机 WebSocket 命令提交，两类等待都在微信内完成。
+新线程默认使用 `approval-required`。用户可通过“设置工具调用权限”调整当前线程权限。放宽权限需二次确认，通过 WebSocket 发送 `thread.runtime-mode.set` 并回读验证，按项目和服务商保存新线程默认值。提问通过外部 MCP `t3_pending_request respond` 回答，审批通过 T3 本机 WebSocket 命令提交，两类等待都在微信内完成。
 
 - 提问等待：微信推送问题、选项与回复方式；单问题直接回复答案，多问题按行对应；网关调用 `t3_pending_request respond` 提交答案。
 - 审批等待：网关从活动项提取事项说明，并从线程快照 `runtimeRequests` 读取待处理请求编号；微信推送按序号排列的审批清单。用户发送 `/approve [序号|all]` 或 `/reject [序号] [原因]`，网关以 `runtime-request.respond` 提交 `accept` 或 `decline`。

@@ -1,4 +1,5 @@
 import { createThreadRecord } from "./state.mjs";
+import { MODES } from "./settings-commands.mjs";
 import {
   isTerminal,
   phaseOf,
@@ -154,6 +155,8 @@ export const threadCommands = {
       `模型：${[thread?.providerInstanceId ?? record.providerInstanceId, thread?.model ?? record.model].filter(Boolean).join(" / ")}`,
       `标题：${thread?.title ?? record.title}`,
     ];
+    const runtimeMode = thread?.runtimeMode ?? record.runtimeMode;
+    if (runtimeMode) lines.push("工具调用权限：" + (MODES.find(m => m.id === runtimeMode)?.label ?? runtimeMode));
     let linkShown = false;
     if (pendingNotice) {
       lines.push("", pendingNotice.text);

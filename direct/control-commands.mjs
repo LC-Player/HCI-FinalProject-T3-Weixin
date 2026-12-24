@@ -6,15 +6,17 @@ import {
 } from "./policy.mjs";
 
 export const controlCommands = {
-  async cmdApprove(arg) {
-    const record = this.requireCurrentThread();
-    const pending = await this.t3.pendingList(record.threadId).catch(() => ({ requestIds: [] }));
+  async cmdApprove(arg, requestId) {
+    const record = this.requireCurrentThread();    const pending = await this.t3.pendingList(record.threadId).catch(() => ({ requestIds: [] }));
     if ((pending.requestIds ?? []).length) throw new Error("当前等待你回答问题，请直接回复答案。");
     const approvals = await this.pendingApprovals(record);
     if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
     const value = String(arg ?? "").trim();
     let targets;
-    if (value.toLowerCase() === "all") {
+    if (typeof requestId === "string" && requestId) {
+      targets = approvals.filter(item => item.requestId === requestId);
+      if (targets.length !== 1) return "审批已变化，请重新核对。";
+    } else if (value.toLowerCase() === "all") {
       targets = approvals;
     } else {
       const { index } = parseApprovalArg(value, approvals.length);
@@ -29,14 +31,17 @@ export const controlCommands = {
     return await this.runPlan("reply", operations, { reply });
   },
 
-  async cmdReject(arg) {
+  async cmdReject(arg, requestId) {
     const record = this.requireCurrentThread();
     const approvals = await this.pendingApprovals(record);
     if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
     const value = String(arg ?? "").trim();
     let targets;
     let feedback = "";
-    if (value.toLowerCase() === "all") {
+    if (typeof requestId === "string" && requestId) {
+      targets = approvals.filter(item => item.requestId === requestId);
+      if (targets.length !== 1) return "审批已变化，请重新核对。";
+    } else if (value.toLowerCase() === "all") {
       targets = approvals;
     } else {
       const parsed = parseApprovalArg(value, approvals.length);

@@ -64,8 +64,8 @@ export const projectCommands = {
 
   async noProjectPrompt() {
     const projects = await this.t3.projectList();
-    if (!projects.length) return "T3 中还没有项目。发送 /project <本机目录路径> 登记并选择项目。";
-    const lines = ["请先选择项目："];
+    if (!projects.length) return "T3 中还没有项目。说“新建项目”或发送 /project <本机目录路径> 登记并选择项目。";
+    const lines = ["请先选择项目：可直接说“选择项目”，再按编号选。"];
     for (const project of projects.slice(0, 12)) lines.push(`- ${project.title}（${project.workspaceRoot}）`);
     if (projects.length > 12) lines.push(`…共 ${projects.length} 个项目`);
     lines.push("发送 /project <名称或路径>，或在消息开头写明本机项目路径。");
@@ -75,7 +75,7 @@ export const projectCommands = {
   async cmdProject(arg) {
     if (!arg) {
       const projects = await this.t3.projectList();
-      if (!projects.length) return "T3 中还没有项目。发送 /project <本机目录路径> 登记并选择项目。";
+      if (!projects.length) return "T3 中还没有项目。说“新建项目”或发送 /project <本机目录路径> 登记并选择项目。";
       const lines = [`T3 项目（${projects.length}）：`];
       for (const project of projects.slice(0, 12)) {
         lines.push(`${project.id === this.state.activeProjectId ? "*" : "-"} ${project.title} — ${project.workspaceRoot}`);

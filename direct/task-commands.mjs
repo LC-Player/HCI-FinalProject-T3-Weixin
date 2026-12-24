@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import { createThreadRecord } from "./state.mjs";
 import { acceptTask } from "./task-feedback.mjs";
 import {
+  allowedModes, modeFor, modelKey, withEffort,
+} from "./settings-commands.mjs";
+import {
   MAX_MESSAGE_LENGTH,
   buildQuestionAnswers,
   describeText,
@@ -36,13 +39,18 @@ export const taskCommands = {
       await this.save();
     }
     const selection = this.state.selection.modelSelection;
+    const mode = modeFor(this.state, JSON.stringify([project.id, selection.instanceId]));
+    if (mode.id !== "approval-required") {
+      const allowed = allowedModes(await this.t3.capabilities(), selection.instanceId);
+      if (!allowed.some(item => item.id === mode.id)) throw new Error("已保存的权限超过微信授权，请说“设置工具调用权限”改为需要审批后重试。");
+    }
     const baselineChanges = await this.captureBaseline(project.workspaceRoot);
     const args = {
       projectId: project.id,
       title: titleFromText(task),
       message: task,
-      modelSelection: { instanceId: selection.instanceId, model: selection.model },
-      runtimeMode: "approval-required",
+      modelSelection: withEffort(selection, this.state.efforts[modelKey(selection)]),
+      runtimeMode: mode.id,
       clientRequestId: `wx-${meta.id}`,
     };
     return await this.runPlan("launch", [{ kind: "launch", args }], {
@@ -65,6 +73,7 @@ export const taskCommands = {
       projectPath: project.workspaceRoot ?? "",
       title: args.title,
       link: result.link ?? "",
+      runtimeMode: args.runtimeMode,
       providerInstanceId: result.modelSelection?.instanceId ?? selection.instanceId,
       model: result.modelSelection?.model ?? selection.model,
       baselineChanges,

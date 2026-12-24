@@ -10,6 +10,8 @@ export function createEmptyState() {
     webSelection: null,
     threads: {},
     selection: { modelSelection: null },
+    efforts: {},
+    permissions: {},
     providerModels: {},
     pendingNew: false,
     lastThreadList: { projectId: null, threadIds: [] },
@@ -77,6 +79,8 @@ function restoreSelection(state, raw) {
   state.activeThreadByProject = objectOr(raw.activeThreadByProject, {});
   state.webSelection = objectOr(raw.webSelection, null);
   state.selection.modelSelection = raw.selection?.modelSelection ?? null;
+  if (raw.efforts && typeof raw.efforts === "object") state.efforts = { ...raw.efforts };
+  if (raw.permissions && typeof raw.permissions === "object") state.permissions = { ...raw.permissions };
   state.providerModels = objectOr(raw.providerModels, {});
   state.pendingNew = Boolean(raw.pendingNew);
   state.threadCodes = objectOr(raw.threadCodes, {});

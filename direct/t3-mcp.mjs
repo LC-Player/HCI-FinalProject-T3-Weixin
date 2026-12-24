@@ -12,11 +12,15 @@ export function createCredentials(issue) {
     if (current?.expiresAt > Date.now() + TOKEN_REFRESH_MARGIN_MS) {
       return Promise.resolve(current);
     }
-    issuing ??= issue().then(token => {
+    issuing ??= issue().then(result => {
+      const token = typeof result === "string" ? result : result.token;
+      const ttl = typeof result === "string"
+        ? TOKEN_TTL_MS
+        : (result.ttlMs ?? (result.expiresAt ? Math.max(0, result.expiresAt - Date.now()) : TOKEN_TTL_MS));
       current = {
         token,
         scope: randomUUID(),
-        expiresAt: Date.now() + TOKEN_TTL_MS,
+        expiresAt: Date.now() + ttl,
       };
       return current;
     }).finally(() => { issuing = null; });

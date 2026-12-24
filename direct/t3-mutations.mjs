@@ -7,14 +7,18 @@ const toolByOperation = {
 };
 
 export function createMutationClient({
-  run, mcpUrl, integrationId, fetchRequest = fetch,
+  run, mcpUrl, integrationId, readGrant, fetchRequest = fetch,
 }) {
   const transport = createMcpTransport(mcpUrl, fetchRequest);
-  const stock = createCredentials(() => run([
-    "auth", "session", "issue", "--subject", "mcp-client",
-    "--scope", "orchestration:read", "--scope", "orchestration:operate",
-    "--ttl", "5m", "--token-only",
-  ]));
+  const stock = createCredentials(async () => {
+    const grant = readGrant ? await readGrant() : "";
+    if (grant) return { token: grant };
+    return await run([
+      "auth", "session", "issue", "--subject", "mcp-client",
+      "--scope", "orchestration:read", "--scope", "orchestration:operate",
+      "--ttl", "5m", "--token-only",
+    ]);
+  });
   const integration = createCredentials(() => run([
     "auth", "session", "issue", "--mcp-integration", integrationId,
     "--token-only",

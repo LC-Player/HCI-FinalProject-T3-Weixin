@@ -1,6 +1,7 @@
 data/
 runtime/
 openclaw-runtime/
-weixin-runtime/
+node_modules/
 direct/config.json
+.DS_Store
 *.tmp

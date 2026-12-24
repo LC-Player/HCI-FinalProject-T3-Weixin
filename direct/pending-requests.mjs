@@ -57,6 +57,7 @@ export const pendingRequests = {
     if (approvals.length) {
       const lines = [`会话 ${record.code} 等待审批：`];
       approvals.forEach((item, index) => lines.push(`${index + 1}. ${item.description}`));
+      lines.push("可说“批准第一项”或“拒绝第一项”，核对后再确认。");
       lines.push(approvals.length > 1
         ? "回复 /approve <序号> 或 /reject <序号> [原因]；/approve all 批准全部。"
         : "回复 /approve 批准，或 /reject [原因] 拒绝。");
