@@ -62,12 +62,21 @@ export const threadMonitor = {
     try {
       await this.store.run(async () => {
         const record = this.state.threads[id];
-        if (activeAt(record, this.now())) await this.pollThread(record);
+        await this.pollTrackedRecord(record);
       });
     } catch (error) {
       if (error instanceof StateWriteError) throw error;
       await this.store.run(() => this.handlePollError(id, error));
     }
+  },
+
+  async pollTrackedRecord(record) {
+    const active = activeAt(record, this.now());
+    if (this.shouldPollWeb(record, active)) {
+      await this.pollWithWeb(record, active);
+      return;
+    }
+    if (active) await this.pollThread(record);
   },
 
   async pollThread(record) {
@@ -103,7 +112,10 @@ export const threadMonitor = {
     const runKey = noticeRunKey(record, thread);
     const terminalKey = `${runKey}:${record.status}`;
     if (record.notifiedTerminal === terminalKey) return;
-    this.outbox.enqueue(await this.buildTerminalNotice(record, thread, items));
+    if (!this.webRunNotified(record, runKey)) {
+      const text = await this.buildTerminalNotice(record, thread, items);
+      this.outbox.enqueue(text);
+    }
     record.notifiedTerminal = terminalKey;
     record.notifiedRunId = runKey;
     record.notifiedPhase = record.status;

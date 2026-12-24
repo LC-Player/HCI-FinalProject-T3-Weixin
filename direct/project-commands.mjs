@@ -25,7 +25,9 @@ export const projectCommands = {
     return project;
   },
 
-  setActiveProject(project) {
+  async setActiveProject(project) {
+    const threadId = this.state.activeThreadByProject[project.id];
+    await this.checkpointWebThread(threadId);
     this.state.activeProjectId = project.id;
     this.state.pendingNew = false;
   },
@@ -83,7 +85,7 @@ export const projectCommands = {
       return lines.join("\n");
     }
     const project = await this.resolveProjectInput(arg);
-    this.setActiveProject(project);
+    await this.setActiveProject(project);
     await this.save();
     const record = this.currentRecord();
     if (record) {
@@ -131,7 +133,7 @@ export const projectCommands = {
       }
     }
     if (!project) return await this.noProjectPrompt();
-    this.setActiveProject(project);
+    await this.setActiveProject(project);
     if (!task.trim()) {
       this.state.pendingNew = true;
       await this.save();

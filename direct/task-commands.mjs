@@ -77,6 +77,7 @@ export const taskCommands = {
       updatedAt: now,
     };
     this.state.threads[record.threadId] = record;
+    this.selectWebThread(record.threadId, -1);
     this.state.threadCodes[code] = record.threadId;
     this.state.activeProjectId = project.id;
     this.state.activeThreadByProject[project.id] = record.threadId;
@@ -96,7 +97,7 @@ export const taskCommands = {
         const info = await stat(resolved).catch(() => null);
         if (!info?.isDirectory()) throw new Error(`目录不存在：${resolved}`);
         project = await this.ensureRegisteredProject(resolved);
-        this.setActiveProject(project);
+        await this.setActiveProject(project);
         if (!leading.rest) {
           await this.save();
           return `当前项目：${project.title}（${project.workspaceRoot}）\n发送任务内容开始新会话。`;
@@ -106,7 +107,7 @@ export const taskCommands = {
       const projects = await this.t3.projectList();
       if (projects.length === 1) {
         project = projects[0];
-        this.setActiveProject(project);
+        await this.setActiveProject(project);
         return await this.launchThread(project, text, meta);
       }
       return await this.noProjectPrompt();

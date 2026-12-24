@@ -30,6 +30,7 @@ import { taskCommands } from "./task-commands.mjs";
 import { terminalNotice } from "./terminal-notice.mjs";
 import { threadCommands } from "./thread-commands.mjs";
 import { threadMonitor } from "./thread-monitor.mjs";
+import { webMessageSync } from "./web-message-sync.mjs";
 
 const routedCommands = {
   project: "cmdProject",
@@ -81,6 +82,7 @@ export class Bridge {
     this.store = new StateStore(state, save);
     this.outbox = new Outbox(this.store, send, log, independentDelivery);
     this.recovery = new Recovery(t3, () => this.save());
+    this.webPollAfter = new Map();
     this.independentDelivery = independentDelivery;
   }
 
@@ -270,5 +272,5 @@ export class Bridge {
 Object.assign(
   Bridge.prototype, projectCommands, providerCommand, taskCommands,
   threadCommands, pendingRequests, controlCommands, workspaceCommands,
-  threadMonitor, terminalNotice,
+  threadMonitor, terminalNotice, webMessageSync,
 );

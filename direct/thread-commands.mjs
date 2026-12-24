@@ -116,6 +116,7 @@ export const threadCommands = {
     this.state.activeProjectId = project.id;
     this.state.activeThreadByProject[project.id] = threadId;
     this.state.pendingNew = false;
+    this.selectWebThread(threadId, latestPosition);
     await this.save();
     const lines = [
       `已切换到会话 ${code}（项目 ${project.title}）`,
