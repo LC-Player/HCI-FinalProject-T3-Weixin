@@ -31,6 +31,8 @@ export function createThreadRecord() {
     model: "",
     status: "preparing",
     latestRunId: "",
+    submission: null,
+    queuedRunId: null,
     lastPosition: -1,
     baselineChanges: null,
     progressNotified: false,

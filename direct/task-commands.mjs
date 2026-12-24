@@ -1,11 +1,11 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createThreadRecord } from "./state.mjs";
+import { acceptTask } from "./task-feedback.mjs";
 import {
   MAX_MESSAGE_LENGTH,
   buildQuestionAnswers,
   describeText,
-  isTerminal,
   parseLeadingPath,
   threadCode,
   titleFromText,
@@ -67,8 +67,6 @@ export const taskCommands = {
       link: result.link ?? "",
       providerInstanceId: result.modelSelection?.instanceId ?? selection.instanceId,
       model: result.modelSelection?.model ?? selection.model,
-      status: result.status ?? "preparing",
-      latestRunId: result.runId ?? "",
       baselineChanges,
       progressNotified: false,
       runStartedAt: now,
@@ -82,7 +80,7 @@ export const taskCommands = {
     this.state.activeProjectId = project.id;
     this.state.activeThreadByProject[project.id] = record.threadId;
     this.state.pendingNew = false;
-    return null;
+    return acceptTask(record, result);
   },
 
   async handlePlainMessage(text, meta) {
@@ -140,6 +138,7 @@ export const taskCommands = {
     };
     return await this.runPlan("send", [{ kind: "send", args }], {
       baselineChanges, link: thread.link,
+      previousRunId: thread.latestRunId ?? record.latestRunId,
     });
   },
 
@@ -148,14 +147,12 @@ export const taskCommands = {
     const { threadId } = plan.operations[0].args;
     const record = this.state.threads[threadId];
     record.baselineChanges = context.baselineChanges;
-    record.status = isTerminal(result.status) ? "starting" : (result.status ?? "starting");
-    record.latestRunId = result.runId ?? record.latestRunId;
     record.link = result.link ?? context.link ?? record.link;
     record.updatedAt = this.now();
-    record.notifiedTerminal = record.latestRunId ? null : record.notifiedTerminal;
     record.progressNotified = false;
     record.runStartedAt = record.updatedAt;
-    return null;
+    const previousRunId = context.previousRunId ?? record.latestRunId;
+    return acceptTask(record, result, previousRunId);
   },
 
   async answerPendingRequests(record, requestIds, text) {

@@ -130,6 +130,7 @@ test("after bearer rotation, ambiguous stock send remains for the owner",
     assert.equal(t3.calls.filter(([kind]) => kind === "send").length, 1);
     assert.equal(Object.values(disk.restart().inbox)[0].unknown, true);
     assert.match(second.sent.at(-1), new RegExp(message.message_id));
+    assert.equal(second.sent.some(text => text.includes("已受理")), false);
   });
 
 test("accepted extended lookup restores a launch after restart with no replay",
@@ -161,6 +162,7 @@ test("accepted extended lookup restores a launch after restart with no replay",
     assert.equal(t3.threads.size, 1);
     assert.equal(Object.keys(disk.restart().threads).length, 1);
     assert.deepEqual(disk.restart().inbox, {});
+    assert.deepEqual(second.sent, ["会话 000001 已受理"]);
   });
 
 test("terminal activity and the pending notification share a checkpoint",
@@ -191,6 +193,7 @@ test("a pending notification retries after restart with the same delivery ID",
     const first = createBridge({
       save: disk.save,
       send: async (text, id) => {
+        if (!text.includes("已受理")) return;
         attempts.push({ text, id });
         throw new Error("acknowledgment lost");
       },
