@@ -1,88 +1,137 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  isTerminal,
-  parseApprovalArg,
-  statusLabel,
-} from "./policy.mjs";
+import { approvalKey } from "./pending-requests.mjs";
+import { isTerminal, parseApprovalArg, statusLabel } from "./policy.mjs";
+
+const REVIEW = "审批已变化，请发送 /status 重新核对。";
+
+function selectTargets(record, approvals, value, requestId) {
+  if (typeof requestId === "string") {
+    return { targets: voiceTarget(approvals, requestId) };
+  }
+  if (record.approvalKey !== approvalKey(approvals)) throw new Error(REVIEW);
+  return selectByNumber(approvals, value);
+}
+
+function voiceTarget(approvals, requestId) {
+  const matches = approvals.filter(a => a.requestId === requestId);
+  if (matches.length !== 1) throw new Error(REVIEW);
+  return matches;
+}
+
+function selectByNumber(approvals, value) {
+  if (value.toLowerCase() === "all") return { targets: approvals };
+  const { index, feedback } = parseApprovalArg(value, approvals.length);
+  return { targets: [approvals[index - 1]], feedback };
+}
+
+function approvalReply(record, targets, action, feedback) {
+  const prefix = `已${action}会话 ${record.code} 的`;
+  if (targets.length > 1) return `${prefix} ${targets.length} 项审批。`;
+  const reason = feedback ? `（原因：${feedback}）` : "";
+  return `${prefix}审批：${targets[0].description}${reason}`;
+}
+
+function operations(threadId, targets, decision, feedback) {
+  return targets.map(({ requestId }) => ({
+    kind: "approval",
+    args: { threadId, requestId, decision, ...(feedback ? { feedback } : {}) },
+  }));
+}
+
+async function decide(bridge, record, value, requestId, decision) {
+  const approvals = await bridge.pendingApprovals(record);
+  if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
+  const { targets, feedback } = selectTargets(
+    record, approvals, value, requestId,
+  );
+  return submitDecision(bridge, record, targets, decision, feedback);
+}
+
+async function submitDecision(bridge, record, targets, decision, feedback) {
+  if (targets.some(target => !target.requestId)) {
+    throw new Error("未能读取审批请求编号，请稍后重试。");
+  }
+  const plan = operations(record.threadId, targets, decision, feedback);
+  const action = decision === "accept" ? "批准" : "拒绝";
+  const reply = approvalReply(record, targets, action, feedback);
+  record.approvalKey = null;
+  return bridge.runPlan("reply", plan, { reply });
+}
+
+function readActivity(t3, threadId) {
+  return t3.readThread({
+    threadId, view: "activity", limit: 1, maxCharsPerItem: 1000,
+  });
+}
+
+async function waitForStop(t3, record, initialStatus) {
+  let thread = { status: initialStatus, latestRunId: record.latestRunId };
+  for (let attempt = 0; attempt < 12; attempt++) {
+    await sleep(500);
+    const read = await readActivity(t3, record.threadId);
+    thread = mergeActivity(thread, read);
+    if (isTerminal(thread.status)) break;
+  }
+  return thread;
+}
+
+function mergeActivity(previous, { thread, items, recentRuns }) {
+  return {
+    ...thread, items, recentRuns,
+    status: thread?.status ?? previous.status,
+    latestRunId: thread?.latestRunId ?? previous.latestRunId,
+  };
+}
+
+function stopSummary(record, status) {
+  const stopped = ["interrupted", "cancelled"].includes(status);
+  const label = stopped ? "已停止" : "已结束";
+  const state = `状态：${statusLabel(status)}，T3: ${status}`;
+  return `会话 ${record.code} ${label}（${state}）。`;
+}
+
+async function stopReply(bridge, record, thread) {
+  const summary = stopSummary(record, thread.status);
+  if (!["completed", "failed"].includes(thread.status)) return summary;
+  if (bridge.webRunNotified(record, thread.latestRunId)) return summary;
+  const result = await bridge.buildTerminalNotice(
+    record, thread, thread.items,
+  );
+  return summary + "\n" + result;
+}
 
 export const controlCommands = {
   async cmdApprove(arg, requestId) {
-    const record = this.requireCurrentThread();    const pending = await this.t3.pendingList(record.threadId).catch(() => ({ requestIds: [] }));
-    if ((pending.requestIds ?? []).length) throw new Error("当前等待你回答问题，请直接回复答案。");
-    const approvals = await this.pendingApprovals(record);
-    if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
+    const record = this.requireCurrentThread();
     const value = String(arg ?? "").trim();
-    let targets;
-    if (typeof requestId === "string" && requestId) {
-      targets = approvals.filter(item => item.requestId === requestId);
-      if (targets.length !== 1) return "审批已变化，请重新核对。";
-    } else if (value.toLowerCase() === "all") {
-      targets = approvals;
-    } else {
-      const { index } = parseApprovalArg(value, approvals.length);
-      targets = [approvals[index - 1]];
+    if (!/^(?:[0-9]+|all)?$/i.test(value)) {
+      return "请使用 /approve、/approve <序号> 或 /approve all。";
     }
-    if (targets.some(target => !target.requestId)) throw new Error("未能读取审批请求编号，请稍后重试。");
-    const operations = this.approvalOperations(record, targets, "accept");
-    const completed = targets;
-    const reply = completed.length === 1
-      ? `已批准会话 ${record.code} 的审批：${completed[0].description}`
-      : `已批准会话 ${record.code} 的 ${completed.length} 项审批。`;
-    return await this.runPlan("reply", operations, { reply });
+    const pending = await this.t3.pendingList(record.threadId);
+    if (pending.requestIds?.length) {
+      throw new Error("当前等待你回答问题，请直接回复答案。");
+    }
+    return decide(this, record, value, requestId, "accept");
   },
 
   async cmdReject(arg, requestId) {
     const record = this.requireCurrentThread();
-    const approvals = await this.pendingApprovals(record);
-    if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
     const value = String(arg ?? "").trim();
-    let targets;
-    let feedback = "";
-    if (typeof requestId === "string" && requestId) {
-      targets = approvals.filter(item => item.requestId === requestId);
-      if (targets.length !== 1) return "审批已变化，请重新核对。";
-    } else if (value.toLowerCase() === "all") {
-      targets = approvals;
-    } else {
-      const parsed = parseApprovalArg(value, approvals.length);
-      targets = [approvals[parsed.index - 1]];
-      feedback = parsed.feedback;
-    }
-    if (targets.some(target => !target.requestId)) throw new Error("未能读取审批请求编号，请稍后重试。");
-    const operations = this.approvalOperations(
-      record, targets, "decline", feedback,
-    );
-    const completed = targets;
-    const reply = completed.length === 1
-      ? `已拒绝会话 ${record.code} 的审批：${completed[0].description}${feedback ? `（原因：${feedback}）` : ""}`
-      : `已拒绝会话 ${record.code} 的 ${completed.length} 项审批。`;
-    return await this.runPlan("reply", operations, { reply });
-  },
-
-  approvalOperations(record, targets, decision, feedback) {
-    return targets.map(target => ({
-      kind: "approval",
-      args: {
-        threadId: record.threadId,
-        requestId: target.requestId,
-        decision,
-        ...(feedback ? { feedback } : {}),
-      },
-    }));
+    return decide(this, record, value, requestId, "decline");
   },
 
   async cmdStop(arg, meta) {
-    const record = this.requireCurrentThread();
-    const initial = await this.t3.readThread({ threadId: record.threadId, view: "activity", limit: 1, maxCharsPerItem: 1000 });
+    const { threadId, code } = this.requireCurrentThread();
+    const initial = await readActivity(this.t3, threadId);
     const initialStatus = initial.thread?.status;
     if (isTerminal(initialStatus) || initialStatus === "idle") {
-      return `会话 ${record.code} 当前未在运行（状态：${statusLabel(initialStatus)}）。`;
+      return `会话 ${code} 当前未在运行（状态：${statusLabel(initialStatus)}）。`;
     }
     const args = {
-      threadId: record.threadId, stop: true, reason: "微信请求停止",
+      threadId, stop: true, reason: "微信请求停止",
       clientRequestId: `wx-stop-${meta.id}`,
     };
-    return await this.runPlan("stop", [{ kind: "interrupt", args }], {
+    return this.runPlan("stop", [{ kind: "interrupt", args }], {
       initialStatus,
     });
   },
@@ -90,28 +139,20 @@ export const controlCommands = {
   async completeStop(plan) {
     const { threadId } = plan.operations[0].args;
     const record = this.state.threads[threadId];
-    let finalStatus = plan.context.initialStatus;
-    let latestRunId = record.latestRunId;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      await sleep(500);
-      const read = await this.t3.readThread({
-        threadId, view: "activity", limit: 1, maxCharsPerItem: 1000,
-      });
-      finalStatus = read.thread?.status ?? finalStatus;
-      latestRunId = read.thread?.latestRunId ?? latestRunId;
-      if (isTerminal(finalStatus)) break;
+    const { initialStatus } = plan.context;
+    const thread = await waitForStop(this.t3, record, initialStatus);
+    record.status = thread.status;
+    record.latestRunId = thread.latestRunId;
+    if (!isTerminal(thread.status)) {
+      return `已请求停止会话 ${record.code}；当前状态：${statusLabel(thread.status)}。` +
+        "最终状态到达后会通知。";
     }
-    record.status = finalStatus;
-    record.latestRunId = latestRunId ?? record.latestRunId;
-    if (isTerminal(finalStatus)) {
-      record.notifiedRunId = record.latestRunId;
-      record.notifiedPhase = finalStatus;
-      record.notifiedTerminal = `${record.latestRunId}:${finalStatus}`;
-      record.pendingKey = null;
-      record.lastPendingCount = 0;
-      const label = ["interrupted", "cancelled"].includes(finalStatus) ? "已停止" : "已结束";
-      return `会话 ${record.code} ${label}（状态：${statusLabel(finalStatus)}，T3: ${finalStatus}）。`;
+    const key = `${record.latestRunId}:${record.status}`;
+    if (record.notifiedTerminal === key) {
+      return stopSummary(record, record.status);
     }
-    return `已请求停止会话 ${record.code}；当前状态：${statusLabel(finalStatus)}。最终状态到达后会通知。`;
+    const reply = await stopReply(this, record, thread);
+    this.markTerminalNotified(record, record.latestRunId, key);
+    return reply;
   },
 };

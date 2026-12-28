@@ -23,6 +23,7 @@ test("approval batch leaves remaining original targets unsent after ambiguity",
       await respondApproval(args);
       if (args.requestId === "two") throw new Error("approval response lost");
     };
+    await bridge.pollThreads();
     const message = wechat("/approve all");
     await bridge.handleMessage(message);
 
@@ -30,7 +31,8 @@ test("approval batch leaves remaining original targets unsent after ambiguity",
     await second.bridge.recoverPending();
     await second.bridge.handleMessage(message);
     const actions = t3.calls.filter(([kind]) => kind === "approval");
-    assert.deepEqual(actions.map(([, args]) => args.requestId), ["one", "two"]);
+    const ids = actions.map(([, args]) => args.requestId);
+    assert.deepEqual(ids, ["one", "two"]);
     const [intent] = Object.values(second.state.inbox);
     assert.equal(intent.unknown, true);
     assert.equal(intent.plan.index, 1);

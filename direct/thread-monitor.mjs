@@ -126,6 +126,12 @@ export const threadMonitor = {
       const text = await this.buildTerminalNotice(record, thread, items);
       this.outbox.enqueue(text);
     }
+    this.markTerminalNotified(record, runKey, terminalKey);
+  },
+
+  markTerminalNotified(record, runKey, terminalKey) {
+    record.submission = null;
+    record.approvalKey = null;
     record.notifiedTerminal = terminalKey;
     record.notifiedRunId = runKey;
     record.notifiedPhase = record.status;
@@ -136,7 +142,9 @@ export const threadMonitor = {
 
   async queueWaitingNotice(record, count, items) {
     if (!shouldInspect(record, count, items)) return;
-    const pending = await this.inspectPending(record, items);
+    const pending = await this.inspectPending(record, items, {
+      polling: true,
+    });
     this.applyWaitingNotice(record, pending);
     record.lastPendingCount = count;
   },
