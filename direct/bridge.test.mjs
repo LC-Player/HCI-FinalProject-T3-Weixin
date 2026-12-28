@@ -90,6 +90,31 @@ test("Provider 选择路由到两种已登记 Provider", async () => {
   ]);
 });
 
+for (const failure of ["rejects", "stale"]) {
+  test(`失败会话无法切换模型时仍保存新会话 Provider（${failure}）`, async () => {
+    const { bridge, t3, sent, state } = createBridge();
+    await bridge.handleMessage(wechat("/project Reya"));
+    await bridge.handleMessage(wechat("/new 任务"));
+    const record = bridge.currentRecord();
+    setThreadActive(t3, record.threadId, { status: "failed" });
+    const read = t3.configureThread.bind(t3);
+    t3.configureThread = async (id, selection) => {
+      if (!selection) return read(id);
+      if (failure === "rejects") throw new Error("任务已失败");
+      return { modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" } };
+    };
+    await bridge.handleMessage(wechat("/provider opencode"));
+    assert.equal(state.selection.modelSelection.instanceId, "opencode");
+    assert.equal(state.selection.modelSelection.model, "opencode/big-pickle");
+    assert.equal(record.model, "claude-opus-5-5");
+    assert.match(sent.at(-1), /新会话将使用 OpenCode（opencode）· opencode\/big-pickle/);
+    assert.match(sent.at(-1), /当前会话 000001 未切换模型/);
+    await bridge.handleMessage(wechat("/new 重试"));
+    const launch = t3.calls.filter(call => call[0] === "launch").at(-1)[1];
+    assert.deepEqual(launch.modelSelection, { instanceId: "opencode", model: "opencode/big-pickle" });
+  });
+}
+
 test("轮询推送执行、审批等待、继续执行和完成结果", async () => {
   const workspace = new FakeWorkspace();
   workspace.changesResult = { files: [{ code: "M", path: "other.ts", untracked: false, hash: "same" }], stats: {} };

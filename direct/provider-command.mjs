@@ -1,6 +1,7 @@
 import { enabledProviders } from "./project-commands.mjs";
 import { modelKey, withEffort } from "./settings-commands.mjs";
 import {
+  isTerminal,
   splitFirstToken,
 } from "./policy.mjs";
 
@@ -53,21 +54,34 @@ export const providerCommand = {
     if (!modelId) throw new Error(`Provider ${provider.displayName} 没有可用模型。`);
     const selection = { instanceId: provider.providerInstanceId, model: modelId };
     const record = this.currentRecord();
+    let appliedToRecord = !record;
     if (record) {
-      const updated = await this.t3.configureThread(record.threadId, withEffort(selection, this.state.efforts[modelKey(selection)]));
-      if (updated.modelSelection?.instanceId !== selection.instanceId || updated.modelSelection?.model !== modelId) {
+      let updated;
+      try {
+        updated = await this.t3.configureThread(record.threadId, withEffort(selection, this.state.efforts[modelKey(selection)]));
+      } catch (error) {
+        if (!isTerminal(record.status)) throw error;
+      }
+      appliedToRecord = updated?.modelSelection?.instanceId === selection.instanceId &&
+        updated?.modelSelection?.model === modelId;
+      if (appliedToRecord) {
+        record.providerInstanceId = selection.instanceId;
+        record.model = modelId;
+        record.runtimeMode = updated.runtimeMode ?? record.runtimeMode;
+      } else if (!isTerminal(record.status)) {
         throw new Error("T3 尚未确认模型切换，请重新查看当前模型。");
       }
-      record.providerInstanceId = selection.instanceId;
-      record.model = modelId;
-      record.runtimeMode = updated.runtimeMode ?? record.runtimeMode;
     }
     this.state.selection.modelSelection = selection;
     this.state.providerModels[provider.providerInstanceId] = modelId;
     await this.save();
     const label = `${provider.displayName ?? provider.providerInstanceId}（${provider.providerInstanceId}）· ${modelId}`;
-    if (record) return `会话 ${record.code} 已切换至 ${label}。新会话也将使用此模型。`;
-    return `当前 Provider：${label}`;
+    if (!record || appliedToRecord) {
+      return record
+        ? `会话 ${record.code} 已切换至 ${label}。新会话也将使用此模型。`
+        : `当前 Provider：${label}`;
+    }
+    return `新会话将使用 ${label}。当前会话 ${record.code} 未切换模型，发送 /new 可创建新会话。`;
   },
 };
 

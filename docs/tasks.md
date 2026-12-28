@@ -9,4 +9,4 @@
 | T5 事件与工作区反馈 | 推送执行、审批、提问、终态；在微信内处理审批并查看实际改动与差异 | `direct/bridge.mjs`、`direct/workspace.mjs`、`direct/t3.mjs` | T1、T4 | 增量读取活动项、阶段通知、审批请求读取与 WebSocket 决定提交、问题回答、Git 状态与差异、任务改动基线、终态摘要 | `node --test direct\policy.test.mjs direct\bridge.test.mjs`；真实微信审批与提问联调 | 手机上能看到等待事项并回复提问；`/approve`、`/reject` 在微信内生效；终态包含回复、命令结果与本次改动；`/diff` 与 Git 结果一致 |
 | T6 启动与交付 | 启动失败可见；运行与设计文档、验收记录完整 | `direct/start.ps1`、`direct/start.sh`、`docs/setup.md`、`docs\design.md`、`README.md` | T2–T5 | 配置检查、进程存活检查、错误日志输出；Windows 与 macOS 启停脚本；文档更新 | `& .\direct\start.ps1`、`& .\direct\stop.ps1`、`./direct/start.sh`、`./direct/stop.sh` | 启动脚本在进程退出时返回失败并打印错误；两种平台后台网关可启动并停止 |
 
-运行依赖：Windows 或 macOS、Node.js 22+、T3 Code 0.1.15（macOS 兼容性预检使用 0.1.17）、Git；微信发送依赖根目录 `package.json` 中的 `qrcode@1.5.4`。微信登录凭证、长轮询游标和线程记录保存在被 Git 忽略的 `data` 目录，`direct/config.json` 只保存本机 T3 路径与 MCP 地址。
+运行依赖：Windows 或 macOS、Node.js 22+、T3 Code 0.1.15（`pingdotgg/t3code` `v0.1.15`，上游提交 `4a68c84103da3859d8b363a009216590b1b795ed`；macOS 兼容性预检使用 0.1.17）、Git；微信发送依赖根目录 `package.json` 中的 `qrcode@1.5.4`。微信登录凭证、长轮询游标和线程记录保存在被 Git 忽略的 `data` 目录，`direct/config.json` 只保存本机 T3 路径与 MCP 地址。

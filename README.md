@@ -44,10 +44,11 @@ flowchart LR
 - [产品需求文档](docs/PRD.md)
 - [产品与机制设计](docs/design.md)
 - [实施任务](docs/tasks.md)
+- [关键变更的人工验收记录](docs/agent-acceptance.md)
 
 ## 联调验收记录
 
-以下为授权微信 ClawBot 私聊的实机截图，覆盖任务发起与受理、审批处理、完成结果与改动查看。
+以下为授权微信 ClawBot 私聊的实机截图，覆盖任务发起与受理、审批处理、完成结果与改动查看，以及与 T3 Web 共享同一线程的续聊。
 
 ### 发起任务与受理回执
 
@@ -66,3 +67,9 @@ flowchart LR
 ![完成通知与 /changes 改动查询](docs/images/wechat-result-changes.jpg)
 
 任务完成通知包含命令执行、本次改动与最终回复；`/changes` 用于确认本次任务改动。
+
+### 手机与 T3 Web 共享同一线程
+
+![微信同一会话与 T3 网页显示同一线程](docs/images/wechat-web-sync.png)
+
+`/new` 后在微信继续发送消息，`/status` 显示的线程与 T3 网页地址指向同一线程，两端显示相同的会话历史与最终回复。

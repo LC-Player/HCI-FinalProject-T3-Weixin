@@ -48,7 +48,7 @@
 | `/diff <序号或路径> [页码]` | 读取指定文件相对 `HEAD` 的差异，未跟踪文件生成新增差异，长差异分页 |
 | `/help` | 显示命令说明 |
 
-新会话的 Provider/模型优先级依次为 已保存的模型选择、T3 项目默认模型、T3 返回的首个可用 Provider 的模型。`/provider` 选择会持久化，后续 `/new` 沿用。
+新会话的 Provider/模型优先级依次为 已保存的模型选择、T3 项目默认模型、T3 返回的首个可用 Provider 的模型。`/provider` 选择会持久化，后续 `/new` 沿用。若当前会话已结束且 T3 不再接受模型切换，`/provider` 仍会保存新会话默认模型，并提示通过 `/new` 使用新模型。
 
 ## 部署与模块
 
@@ -88,7 +88,7 @@ flowchart TB
 
 ## T3 接口
 
-锁定版本：T3 Code 0.1.15；macOS 兼容性预检使用 T3 0.1.17，正式验收仍需在锁定的版本上重新确认。网关使用 T3 已有入口：
+锁定版本：`pingdotgg/t3code` 标签 `v0.1.15`（上游提交 `4a68c84103da3859d8b363a009216590b1b795ed`）；macOS 兼容性预检使用 T3 0.1.17，正式验收仍需在锁定的版本上重新确认。网关使用 T3 已有入口：
 
 - `t3 auth session issue --subject mcp-client --scope orchestration:read --scope orchestration:operate --ttl 5m --token-only` 获取 MCP 访问令牌；`--subject weixin-bridge` 获取审批通道令牌。
 - MCP 工具：`t3_project_list`、`t3_project_read`、`orchestrator_capabilities`、`t3_thread_launch`、`t3_thread_send`、`t3_thread_read`、`t3_thread_list`、`t3_thread_interrupt`、`t3_pending_request`。

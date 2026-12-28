@@ -5,7 +5,7 @@
 ## 运行条件
 
 - Windows 或 macOS、Node.js 22+（微信审批通道使用内置 WebSocket）。
-- 本机 T3 Code 已运行；项目锁定版本为 0.1.15，macOS 兼容性预检使用 0.1.17。MCP 地址默认为 `http://127.0.0.1:3773/mcp`，可用 `t3 mcp url` 确认。
+- 本机 T3 Code 已运行；项目锁定版本为 0.1.15（`pingdotgg/t3code` `v0.1.15`，上游提交 `4a68c84103da3859d8b363a009216590b1b795ed`），macOS 兼容性预检使用 0.1.17。MCP 地址默认为 `http://127.0.0.1:3773/mcp`，可用 `t3 mcp url` 确认。
 - 本机已安装 `t3` CLI：macOS 用 `command -v t3` 确认路径，Windows 配置示例使用安装目录下的 `t3.exe`。
 - 审批可在微信内直接处理；T3 线程链接保留在受理回执与 `/status` 中，需要时可在 T3 网页或桌面查看完整会话。
 
