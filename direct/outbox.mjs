@@ -2,6 +2,23 @@ import { randomUUID } from "node:crypto";
 
 import { splitMessage } from "./policy.mjs";
 
+function replyConflict(state, threadId) {
+  const projectId = state.activeProjectId;
+  const selected = state.activeThreadByProject[projectId];
+  return threadId === selected ? null : { projectId, threadId };
+}
+
+function acknowledge(record, key) {
+  if (record.approvalKey === key) record.deliveredApprovalKey = key;
+  if (record.questionKey === key) record.deliveredQuestionKey = key;
+}
+
+function clearResolved(record, resolved) {
+  if (!resolved || record.questionKey !== resolved) return;
+  record.questionKey = null;
+  record.deliveredQuestionKey = null;
+}
+
 export class Outbox {
   constructor(store, send, log, chunked) {
     this.store = store;
@@ -48,8 +65,12 @@ export class Outbox {
     return true;
   }
 
-  confirmReview({ threadId, key }) {
-    const record = this.store.state.threads[threadId];
-    if (record?.approvalKey === key) record.deliveredApprovalKey = key;
+  confirmReview({ threadId, key, resolved }) {
+    const state = this.store.state;
+    state.replyConflict = replyConflict(state, threadId);
+    const record = state.threads[threadId];
+    if (!record) return;
+    if (key) acknowledge(record, key);
+    clearResolved(record, resolved);
   }
 }

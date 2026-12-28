@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { approvalKey } from "./pending-requests.mjs";
+import { approvalKey, requireReplyThread } from "./pending-requests.mjs";
 import { isTerminal, parseApprovalArg, statusLabel } from "./policy.mjs";
 
 const REVIEW = "审批已变化，请发送 /status 重新核对。";
@@ -46,6 +46,7 @@ function operations(threadId, targets, decision, feedback) {
 }
 
 async function decide(bridge, record, value, requestId, decision) {
+  requireReplyThread(bridge);
   const approvals = await bridge.pendingApprovals(record);
   if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
   checkApprovalDetails(bridge, approvals, requestId);

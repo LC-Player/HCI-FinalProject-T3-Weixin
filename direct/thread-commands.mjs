@@ -196,6 +196,7 @@ export const threadCommands = {
     this.state.threadCodes[code] = threadId;
     this.state.activeProjectId = project.id;
     this.state.activeThreadByProject[project.id] = threadId;
+    this.state.replyConflict = null;
     this.state.pendingNew = false;
     this.selectWebThread(threadId, position);
     await this.save();
@@ -265,8 +266,9 @@ export const threadCommands = {
     const lines = statusLines(record, thread, label);
     appendDetails(lines, notice, fresh, thread);
     const text = lines.join("\n");
-    if (!notice?.review) return text;
-    this.outbox.enqueue(text, notice.review);
+    const resolved = notice ? null : record.questionKey;
+    const review = notice?.review ?? { threadId: record.threadId, resolved };
+    this.outbox.enqueue(text, review);
     return null;
   },
 };

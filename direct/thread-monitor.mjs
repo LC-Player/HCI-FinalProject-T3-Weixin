@@ -38,6 +38,17 @@ function shouldInspect(record, pendingCount, items) {
     ["approval_request", "user_input_request"].includes(item.type));
 }
 
+function enqueueWaiting(bridge, record, pending) {
+  const { threadId, code } = record;
+  if (bridge.currentRecord()?.threadId === threadId) {
+    bridge.outbox.enqueue(pending.text, pending.review ?? { threadId });
+    return;
+  }
+  const text = `后台会话 ${code} ${pending.label ?? "等待处理"}。` +
+    `请先 /use ${code}，再发送 /status 核对。`;
+  bridge.outbox.enqueue(text, { threadId });
+}
+
 function noticeRunKey(record, thread) {
   return record.latestRunId || thread.activeRunId || "";
 }
@@ -152,7 +163,7 @@ export const threadMonitor = {
 
   applyWaitingNotice(record, pending) {
     if (!pending || record.pendingKey === pending.key) return;
-    this.outbox.enqueue(pending.text, pending.review);
+    enqueueWaiting(this, record, pending);
     record.pendingKey = pending.key;
     record.notifiedRunId = record.latestRunId;
     record.notifiedPhase = "waiting";

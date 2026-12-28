@@ -6,6 +6,7 @@ export function createEmptyState() {
     outbox: [],
     contextToken: "",
     activeProjectId: null,
+    replyConflict: null,
     activeThreadByProject: {},
     webSelection: null,
     threads: {},
@@ -76,11 +77,12 @@ function restoreCursor(cursor) {
 
 function restoreSelection(state, raw) {
   state.activeProjectId = raw.activeProjectId ?? null;
+  state.replyConflict = objectOr(raw.replyConflict, null);
   state.activeThreadByProject = objectOr(raw.activeThreadByProject, {});
   state.webSelection = objectOr(raw.webSelection, null);
   state.selection.modelSelection = raw.selection?.modelSelection ?? null;
-  if (raw.efforts && typeof raw.efforts === "object") state.efforts = { ...raw.efforts };
-  if (raw.permissions && typeof raw.permissions === "object") state.permissions = { ...raw.permissions };
+  state.efforts = { ...objectOr(raw.efforts, {}) };
+  state.permissions = { ...objectOr(raw.permissions, {}) };
   state.providerModels = objectOr(raw.providerModels, {});
   state.pendingNew = Boolean(raw.pendingNew);
   state.threadCodes = objectOr(raw.threadCodes, {});

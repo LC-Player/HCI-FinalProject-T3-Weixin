@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   approvalKindMatches,
   describeApproval,
@@ -109,18 +110,50 @@ function approvalHint(current, count) {
     : "回复 /approve 批准，或 /reject [原因] 拒绝。";
 }
 
-async function questionNotice(t3, record, ids) {
-  const questions = [];
+export function requireReplyThread(bridge) {
+  const { replyConflict, activeProjectId, threads } = bridge.state;
+  if (!replyConflict || replyConflict.projectId !== activeProjectId) return;
+  const code = threads[replyConflict.threadId]?.code;
+  throw new Error(`上一条待处理通知来自会话 ${code}。` +
+    `请先 /use ${code}，或发送 /status 核对当前会话。`);
+}
+
+export function questionKey(requests) {
+  const hash = createHash("sha256").update(JSON.stringify(requests));
+  return "q:" + hash.digest("hex");
+}
+
+export async function readQuestions(t3, threadId, ids) {
+  const requests = [];
   for (const id of ids) {
-    const data = await t3.pendingRead(record.threadId, id);
-    questions.push(...(data.questions ?? []));
+    const data = await t3.pendingRead(threadId, id);
+    requests.push({ requestId: id, questions: data.questions ?? [] });
   }
+  return requests;
+}
+
+function rememberQuestions(record, key, polling) {
+  if (polling && record.questionKey) return;
+  record.questionKey = key;
+  record.deliveredQuestionKey = null;
+}
+
+async function questionNotice(t3, record, ids, polling) {
+  const requests = await readQuestions(t3, record.threadId, ids);
+  const key = questionKey(requests);
+  rememberQuestions(record, key, polling);
+  const questions = requests.flatMap(r => r.questions);
   const lines = [`会话 ${record.code} 等待你的回答：`, formatQuestions(questions)];
+  if (key !== record.questionKey) {
+    lines.push("问题已变化，请发送 /status 重新核对。");
+    return { key, text: lines.join("\n"), label: "等待回答" };
+  }
   if (questions.length > 1) {
     lines.push(`请按顺序分 ${questions.length} 行回复，或打开 T3：${record.link}`);
   }
   return {
-    key: "q:" + ids.join("|"), text: lines.join("\n"), label: "等待回答",
+    key, text: lines.join("\n"), label: "等待回答",
+    review: { threadId: record.threadId, key },
   };
 }
 
@@ -147,7 +180,7 @@ export const pendingRequests = {
   async inspectPending(record, items, { polling = false } = {}) {
     const list = await this.t3.pendingList(record.threadId);
     const ids = list.requestIds ?? [];
-    if (ids.length) return questionNotice(this.t3, record, ids);
+    if (ids.length) return questionNotice(this.t3, record, ids, polling);
     // A short status page can omit earlier entries in a numbered list.
     const activity = polling ? items : [];
     const approvals = await this.pendingApprovals(record, activity);

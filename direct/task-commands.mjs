@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 import { createThreadRecord } from "./state.mjs";
 import { acceptTask } from "./task-feedback.mjs";
 import {
+  questionKey, readQuestions, requireReplyThread,
+} from "./pending-requests.mjs";
+import {
   allowedModes, modeFor, modelKey, withEffort,
 } from "./settings-commands.mjs";
 import {
@@ -126,12 +129,14 @@ export const taskCommands = {
     this.selectWebThread(record.threadId, -1);
     this.state.threadCodes[code] = record.threadId;
     this.state.activeProjectId = project.id;
+    this.state.replyConflict = null;
     this.state.activeThreadByProject[project.id] = record.threadId;
     this.state.pendingNew = false;
     return acceptTask(record, result);
   },
 
   async handlePlainMessage(text, meta) {
+    requireReplyThread(this);
     checkLength(text, "消息");
     const id = this.state.activeProjectId;
     if (!id) return this.firstMessage(text, meta);
@@ -192,6 +197,9 @@ export const taskCommands = {
   },
 
   async continueThread(record, thread, text, meta) {
+    if (record.questionKey) {
+      throw new Error("原问题已失效，请发送 /status 核对后再继续。");
+    }
     const root = await this.workspaceRootFor(record).catch(() => "");
     const baselineChanges = await this.captureBaseline(root);
     const args = {
@@ -218,14 +226,15 @@ export const taskCommands = {
   },
 
   async answerPendingRequests(record, requestIds, text) {
-    const requests = [];
-    for (const requestId of requestIds) {
-      const data = await this.t3.pendingRead(record.threadId, requestId);
-      const questions = data.questions ?? [];
-      validateQuestions(questions);
-      requests.push({ requestId, questions });
+    const requests = await readQuestions(this.t3, record.threadId, requestIds);
+    requests.forEach(request => validateQuestions(request.questions));
+    const key = questionKey(requests);
+    if (key !== record.questionKey || key !== record.deliveredQuestionKey) {
+      throw new Error("问题已变化或尚未送达，请发送 /status 核对后再回答。");
     }
     const operations = answerOperations(record.threadId, requests, text);
+    record.questionKey = null;
+    record.deliveredQuestionKey = null;
     return await this.runPlan("reply", operations, { reply: null });
   },
 };
