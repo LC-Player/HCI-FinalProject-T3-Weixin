@@ -1,11 +1,14 @@
+import { focus, initInteraction } from "./interaction.mjs";
+
 export function createEmptyState() {
-  return {
+  const state = {
     cursor: "",
     seen: [],
     inbox: {},
     outbox: [],
     contextToken: "",
     activeProjectId: null,
+    replyConflict: null,
     activeThreadByProject: {},
     webSelection: null,
     threads: {},
@@ -18,6 +21,8 @@ export function createEmptyState() {
     lastChanges: null,
     threadCodes: {},
   };
+  focus(state);
+  return state;
 }
 
 export function createThreadRecord() {
@@ -79,8 +84,8 @@ function restoreSelection(state, raw) {
   state.activeThreadByProject = objectOr(raw.activeThreadByProject, {});
   state.webSelection = objectOr(raw.webSelection, null);
   state.selection.modelSelection = raw.selection?.modelSelection ?? null;
-  if (raw.efforts && typeof raw.efforts === "object") state.efforts = { ...raw.efforts };
-  if (raw.permissions && typeof raw.permissions === "object") state.permissions = { ...raw.permissions };
+  state.efforts = { ...objectOr(raw.efforts, {}) };
+  state.permissions = { ...objectOr(raw.permissions, {}) };
   state.providerModels = objectOr(raw.providerModels, {});
   state.pendingNew = Boolean(raw.pendingNew);
   state.threadCodes = objectOr(raw.threadCodes, {});
@@ -103,7 +108,7 @@ function restoreThreadHistory(state, raw) {
 function restoreJournal(state, raw) {
   state.cursor = restoreCursor(raw.cursor);
   state.inbox = objectOr(raw.inbox, {});
-  state.outbox = listOf(raw.outbox);
+  state.outbox = [...listOf(raw.outbox)];
   state.seen = listOf(raw.seen).map(String);
   state.contextToken = textOf(raw.contextToken);
 }
@@ -114,5 +119,6 @@ export function normalizeState(raw) {
   restoreJournal(state, raw);
   restoreSelection(state, raw);
   restoreThreadHistory(state, raw);
+  initInteraction(state, raw);
   return state;
 }

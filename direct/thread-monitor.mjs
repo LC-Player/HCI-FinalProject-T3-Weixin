@@ -1,3 +1,4 @@
+import { enqueueWaiting } from "./review-delivery.mjs";
 import { StateWriteError } from "./state-store.mjs";
 import { isTerminal } from "./policy.mjs";
 import {
@@ -126,6 +127,13 @@ export const threadMonitor = {
       const text = await this.buildTerminalNotice(record, thread, items);
       this.outbox.enqueue(text);
     }
+    this.markTerminalNotified(record, runKey, terminalKey);
+  },
+
+  markTerminalNotified(record, runKey, terminalKey) {
+    record.submission = null;
+    record.approvalKey = null;
+    record.deliveredApprovalKey = null;
     record.notifiedTerminal = terminalKey;
     record.notifiedRunId = runKey;
     record.notifiedPhase = record.status;
@@ -136,14 +144,16 @@ export const threadMonitor = {
 
   async queueWaitingNotice(record, count, items) {
     if (!shouldInspect(record, count, items)) return;
-    const pending = await this.inspectPending(record, items);
+    const pending = await this.inspectPending(record, items, {
+      polling: true,
+    });
     this.applyWaitingNotice(record, pending);
     record.lastPendingCount = count;
   },
 
   applyWaitingNotice(record, pending) {
     if (!pending || record.pendingKey === pending.key) return;
-    this.outbox.enqueue(pending.text);
+    enqueueWaiting(this, record, pending);
     record.pendingKey = pending.key;
     record.notifiedRunId = record.latestRunId;
     record.notifiedPhase = "waiting";

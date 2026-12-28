@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { normalizeState } from "./bridge.mjs";
-import { createBridge, setThreadActive, wechat } from "./bridge-fixture.mjs";
+import {
+  approvalRequest, createBridge, setThreadActive, wechat,
+} from "./bridge-fixture.mjs";
 
 test("approval batch leaves remaining original targets unsent after ambiguity",
   async () => {
@@ -11,9 +13,7 @@ test("approval batch leaves remaining original targets unsent after ambiguity",
     await bridge.handleMessage(wechat("/project Reya"));
     await bridge.handleMessage(wechat("/new Approval batch"));
     const [threadId] = Object.keys(state.threads);
-    const requests = ["one", "two", "three"].map(requestId => ({
-      id: requestId, kind: "command", status: "pending",
-    }));
+    const requests = ["one", "two", "three"].map(id => approvalRequest(id));
     t3.runtimeRequests.set(threadId, requests);
     setThreadActive(t3, threadId, {
       status: "running", pendingRequestCount: 3,
@@ -23,6 +23,7 @@ test("approval batch leaves remaining original targets unsent after ambiguity",
       await respondApproval(args);
       if (args.requestId === "two") throw new Error("approval response lost");
     };
+    await bridge.pollThreads();
     const message = wechat("/approve all");
     await bridge.handleMessage(message);
 
@@ -30,7 +31,8 @@ test("approval batch leaves remaining original targets unsent after ambiguity",
     await second.bridge.recoverPending();
     await second.bridge.handleMessage(message);
     const actions = t3.calls.filter(([kind]) => kind === "approval");
-    assert.deepEqual(actions.map(([, args]) => args.requestId), ["one", "two"]);
+    const ids = actions.map(([, args]) => args.requestId);
+    assert.deepEqual(ids, ["one", "two"]);
     const [intent] = Object.values(second.state.inbox);
     assert.equal(intent.unknown, true);
     assert.equal(intent.plan.index, 1);

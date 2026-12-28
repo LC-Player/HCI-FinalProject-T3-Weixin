@@ -1,10 +1,10 @@
 import { Outbox } from "./outbox.mjs";
 import { Recovery, RecoveryPending } from "./recovery.mjs";
 import { StateStore, StateWriteError } from "./state-store.mjs";
-import {
-  inboundMessageId, isAbsolutePath, parseCommand, stripQuotes, textOfWeixin,
-} from "./policy.mjs";
-import { spokenControl } from "./voice.mjs";
+import { inboundMessageId, textOfWeixin } from "./policy.mjs";
+import { getDialog, setDialog } from "./interaction.mjs";
+import { inputRouting } from "./input-routing.mjs";
+import { dialogCommands } from "./dialog-commands.mjs";
 import { MENU, settingsCommands } from "./settings-commands.mjs";
 
 export { createEmptyState, normalizeState } from "./state.mjs";
@@ -102,7 +102,6 @@ export class Bridge {
     this.outbox = new Outbox(this.store, send, log, independentDelivery);
     this.recovery = new Recovery(t3, () => this.save());
     this.webPollAfter = new Map();
-    this.dialog = null;
     this.independentDelivery = independentDelivery;
   }
 
@@ -266,40 +265,12 @@ export class Bridge {
     return finalize ? await this[finalize](plan) : plan.context.reply;
   }
 
-  async routeIntent(intent) {
-    if (!intent.text) {
-      return "未收到可用文字。请用微信键盘语音输入，发送“菜单”查看说法。";
-    }
-    return await this.routeText(intent.text, intent);
+  get dialog() {
+    return getDialog(this.state);
   }
 
-  async routeText(text, meta) {
-    const previous = this.dialog;
-    this.dialog = null;
-    const control = spokenControl(text);
-    if (control) return this.handleControl(control, previous, meta);
-    const command = parseCommand(text);
-    if (previous?.action === "create" && !command?.known) {
-      if (previous.until <= this.now()) return "输入已超时，请重新说“新建项目”。";
-      this.dialog = previous;
-      if (meta?.voice) return "路径不能使用语音，请手动输入或粘贴完整路径，或说“取消”。";
-      const path = stripQuotes(text);
-      if (!isAbsolutePath(path)) return "请发送电脑上已有目录的绝对路径，或说“取消”。";
-      const reply = await this.cmdProject(path);
-      this.dialog = null;
-      return reply;
-    }
-    if (meta?.voice && command) return "语音请使用中文说法，发送“菜单”查看。";
-    if (!command && previous?.action === "effort" && previous.until > this.now()) {
-      const value = text.normalize("NFKC").replace(/[\s,。.!！?？]+/g, "");
-      return this.cmdEffort(value, previous);
-    }
-    if (!command && previous?.until > this.now()) {
-      this.dialog = previous;
-      return previous.choices ? "请说“选第一个”等，或说“取消”。" : "请说“确认" + previous.decision + "”，或说“取消”。";
-    }
-    if (!command) return await this.handlePlainMessage(text, meta);
-    return await this.routeCommand(command, meta);
+  set dialog(value) {
+    setDialog(this.state, value);
   }
 
   async routeCommand(command, meta) {
@@ -321,5 +292,6 @@ export class Bridge {
 Object.assign(
   Bridge.prototype, projectCommands, providerCommand, taskCommands,
   threadCommands, pendingRequests, controlCommands, workspaceCommands,
-  settingsCommands, threadMonitor, terminalNotice, webMessageSync,
+  inputRouting, dialogCommands, settingsCommands,
+  threadMonitor, terminalNotice, webMessageSync,
 );
