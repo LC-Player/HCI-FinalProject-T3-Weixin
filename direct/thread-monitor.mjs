@@ -1,3 +1,4 @@
+import { enqueueWaiting } from "./review-delivery.mjs";
 import { StateWriteError } from "./state-store.mjs";
 import { isTerminal } from "./policy.mjs";
 import {
@@ -36,17 +37,6 @@ function shouldInspect(record, pendingCount, items) {
   }
   return items.some(item => item.status === "waiting" &&
     ["approval_request", "user_input_request"].includes(item.type));
-}
-
-function enqueueWaiting(bridge, record, pending) {
-  const { threadId, code } = record;
-  if (bridge.currentRecord()?.threadId === threadId) {
-    bridge.outbox.enqueue(pending.text, pending.review ?? { threadId });
-    return;
-  }
-  const text = `后台会话 ${code} ${pending.label ?? "等待处理"}。` +
-    `请先 /use ${code}，再发送 /status 核对。`;
-  bridge.outbox.enqueue(text, { threadId });
 }
 
 function noticeRunKey(record, thread) {

@@ -1,3 +1,5 @@
+import { focus } from "./interaction.mjs";
+import { enqueueStatus } from "./review-delivery.mjs";
 import { createThreadRecord } from "./state.mjs";
 import { MODES } from "./settings-commands.mjs";
 import {
@@ -196,8 +198,7 @@ export const threadCommands = {
     this.state.threadCodes[code] = threadId;
     this.state.activeProjectId = project.id;
     this.state.activeThreadByProject[project.id] = threadId;
-    this.state.replyConflict = null;
-    this.state.pendingNew = false;
+    focus(this.state);
     this.selectWebThread(threadId, position);
     await this.save();
     return this.switchSummary(record);
@@ -235,6 +236,8 @@ export const threadCommands = {
       notifiedRunId: thread.latestRunId ?? null,
       notifiedPhase: pendingCount > 0 ? "waiting" : phase,
       pendingKey: null,
+      approvalKey: null, deliveredApprovalKey: null,
+      questionKey: null, deliveredQuestionKey: null,
       lastPendingCount: pendingCount,
       pollErrors: 0,
       pollErrorNotified: false,
@@ -252,6 +255,9 @@ export const threadCommands = {
   },
 
   async cmdStatus() {
+    if (this.state.interaction.kind === "new") {
+      return "当前仍在等待新建会话的任务。如需切换，请发送 /use 会话编号。";
+    }
     const record = this.requireCurrentThread();
     const fresh = await this.t3.readThread({
       threadId: record.threadId, view: "activity", limit: 3,
@@ -266,9 +272,7 @@ export const threadCommands = {
     const lines = statusLines(record, thread, label);
     appendDetails(lines, notice, fresh, thread);
     const text = lines.join("\n");
-    const resolved = notice ? null : record.questionKey;
-    const review = notice?.review ?? { threadId: record.threadId, resolved };
-    this.outbox.enqueue(text, review);
+    enqueueStatus(this, record, notice, text);
     return null;
   },
 };

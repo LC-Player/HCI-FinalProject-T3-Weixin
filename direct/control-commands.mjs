@@ -1,27 +1,46 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { approvalKey, requireReplyThread } from "./pending-requests.mjs";
+import { focus } from "./interaction.mjs";
+import {
+  approvalKey, requirePromptDelivery, requireReplyThread,
+} from "./pending-requests.mjs";
 import { isTerminal, parseApprovalArg, statusLabel } from "./policy.mjs";
 
 const REVIEW = "审批已变化，请发送 /status 重新核对。";
 
-function selectTargets(record, approvals, value, requestId) {
-  if (typeof requestId === "string") {
-    return { targets: voiceTarget(approvals, requestId) };
+function selectTargets(bridge, record, approvals, value, dialog) {
+  if (dialog?.action === "approval") {
+    requirePromptDelivery(bridge, dialog);
+    if (dialog.threadId !== record.threadId) throw new Error(REVIEW);
+    return { targets: voiceTarget(approvals, dialog) };
   }
-  requireDelivery(record, approvalKey(approvals));
+  const current = bridge.state.interaction;
+  requireDelivery(record, approvalKey(approvals), current);
   return selectByNumber(approvals, value);
 }
 
-function requireDelivery(record, key) {
+function requireDelivery(record, key, current) {
+  if (current.threadId !== record.threadId) throw new Error(REVIEW);
   if (record.approvalKey !== key) throw new Error(REVIEW);
+  requireFocus(current, key);
+  requireReceipt(record);
+}
+
+function requireReceipt(record) {
   if (record.deliveredApprovalKey !== record.approvalKey) {
     throw new Error("审批清单尚未送达，请发送 /status 重新核对。");
   }
 }
 
-function voiceTarget(approvals, requestId) {
-  const matches = approvals.filter(a => a.requestId === requestId);
+function requireFocus(current, key) {
+  if (current.kind !== "approval" || current.key !== key) {
+    throw new Error(REVIEW);
+  }
+}
+
+function voiceTarget(approvals, dialog) {
+  const matches = approvals.filter(a => a.requestId === dialog.id);
   if (matches.length !== 1) throw new Error(REVIEW);
+  if (dialog.key !== approvalKey(matches)) throw new Error(REVIEW);
   return matches;
 }
 
@@ -45,27 +64,31 @@ function operations(threadId, targets, decision, feedback) {
   }));
 }
 
-async function decide(bridge, record, value, requestId, decision) {
+async function decide(bridge, record, value, dialog, decision) {
+  requireThreadContext(bridge);
   requireReplyThread(bridge);
+  const pending = await bridge.t3.pendingList(record.threadId);
+  if (pending.requestIds?.length) {
+    throw new Error("当前等待你回答问题，请直接回复答案。");
+  }
   const approvals = await bridge.pendingApprovals(record);
   if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
-  checkApprovalDetails(bridge, approvals, requestId);
+  checkApprovalDetails(approvals);
   const { targets, feedback } = selectTargets(
-    record, approvals, value, requestId,
+    bridge, record, approvals, value, dialog,
   );
   return submitDecision(bridge, record, targets, decision, feedback);
 }
 
-function checkApprovalDetails(bridge, approvals, requestId) {
-  if (approvals.some(item => !item.requestId)) {
-    throw new Error("无法核实审批内容，请在 T3 处理。");
+function requireThreadContext(bridge) {
+  if (bridge.state.interaction.kind === "new") {
+    throw new Error("正在等待新建会话。请先 /use 切换会话，再 /status 核对。");
   }
-  if (typeof requestId === "string") requirePromptDelivery(bridge);
 }
 
-function requirePromptDelivery(bridge) {
-  if (bridge.state.outbox.length) {
-    throw new Error("请等确认消息送达后重新选择审批项。");
+function checkApprovalDetails(approvals) {
+  if (approvals.some(item => !item.requestId)) {
+    throw new Error("无法核实审批内容，请在 T3 处理。");
   }
 }
 
@@ -75,6 +98,7 @@ async function submitDecision(bridge, record, targets, decision, feedback) {
   const reply = approvalReply(record, targets, action, feedback);
   record.approvalKey = null;
   record.deliveredApprovalKey = null;
+  focus(bridge.state);
   return bridge.runPlan("reply", plan, { reply });
 }
 
@@ -121,26 +145,23 @@ async function stopReply(bridge, record, thread) {
 }
 
 export const controlCommands = {
-  async cmdApprove(arg, requestId) {
+  async cmdApprove(arg, dialog) {
     const record = this.requireCurrentThread();
     const value = String(arg ?? "").trim();
     if (!/^(?:[0-9]+|all)?$/i.test(value)) {
       return "请使用 /approve、/approve <序号> 或 /approve all。";
     }
-    const pending = await this.t3.pendingList(record.threadId);
-    if (pending.requestIds?.length) {
-      throw new Error("当前等待你回答问题，请直接回复答案。");
-    }
-    return decide(this, record, value, requestId, "accept");
+    return decide(this, record, value, dialog, "accept");
   },
 
-  async cmdReject(arg, requestId) {
+  async cmdReject(arg, dialog) {
     const record = this.requireCurrentThread();
     const value = String(arg ?? "").trim();
-    return decide(this, record, value, requestId, "decline");
+    return decide(this, record, value, dialog, "decline");
   },
 
   async cmdStop(arg, meta) {
+    requireThreadContext(this);
     const { threadId, code } = this.requireCurrentThread();
     const initial = await readActivity(this.t3, threadId);
     const initialStatus = initial.thread?.status;

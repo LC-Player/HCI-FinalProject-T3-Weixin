@@ -38,6 +38,33 @@ An explicitly configured extended T3 integration checks that request lookup is a
 
 For project registration, approval decisions, answers, and interruption, the gateway records the intended action before submitting it and avoids automatic resubmission after a possible transmission. When a sequence stops at an ambiguous operation, confirmed actions remain recorded and later actions remain unsent for the owner to review.
 
+## WeChat interaction
+
+The gateway persists one foreground interaction for the owner. It binds replies to the selected project and thread. Each change advances the interaction version so delayed delivery can detect a change of context.
+
+```mermaid
+flowchart TD
+    Input[Owner message] --> Command{Explicit slash command?}
+    Command -->|Yes| Control[Run command]
+    Control -->|/new without a task| New[Await new task]
+    Command -->|No| Focus{Saved foreground}
+    Focus --> New
+    New --> Launch[Start a new thread]
+    Focus -->|Delivered question| Answer[Verify request and answer]
+    Focus -->|Menu or confirmation| Deadline{Still valid?}
+    Deadline -->|Yes| Dialog[Handle choice or confirmation]
+    Deadline -->|No| Restore[Restore prior context and prompt to reopen]
+    Focus -->|Unrecoverable interaction| Restore
+    Focus -->|Normal or approval| Route[Handle controls and ordinary messages]
+    Delivery[Request notice delivered] --> Match{Still eligible in current context?}
+    Match -->|Yes| Activate[Focus verified question or approval]
+    Match -->|No| Remind[Remind owner without changing focus]
+```
+
+While awaiting a new task, requests from an earlier thread remain reminders. A delivered foreground question takes ordinary text literally, including Chinese phrases otherwise recognized as controls. A late question that cannot take focus receives a follow-up hint. Background reminders never redirect replies.
+
+Menus and confirmations retain their original absolute deadline across restarts. Cancellation restores the previous context. Expiry consumes the stale reply and tells the owner to reopen the interaction. Older journals recover a pending new task or a verifiable delivered request when possible. Older menus and confirmations existed only in memory, so the gateway prompts the owner to reopen them when it cannot safely recover the interaction.
+
 ## T3 Web messages
 
 The selected thread is the source of new T3 Web user messages for WeChat. The gateway starts at the thread's latest activity when the owner switches to it, including when a previously selected thread is revisited. A restart resumes the saved selection. The gateway reads the selected thread less often while idle or terminal and keeps polling active tracked threads for ordinary notices.

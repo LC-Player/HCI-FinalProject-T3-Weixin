@@ -1,3 +1,4 @@
+import { focus } from "./interaction.mjs";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createThreadRecord } from "./state.mjs";
@@ -58,6 +59,43 @@ async function launchMode(bridge, project, selection) {
   return mode.id;
 }
 
+function verifyReplyContext(bridge) {
+  const current = bridge.state.interaction;
+  if (current.kind === "new") return;
+  requireReplyThread(bridge);
+  if (current.kind === "question") verifyQuestionThread(bridge, current);
+}
+
+function verifyQuestionThread(bridge, current) {
+  const record = bridge.currentRecord();
+  if (!record || record.threadId !== current.threadId) {
+    throw new Error("原问题已失效，请发送 /status 核对后再继续。");
+  }
+}
+
+function canAnswer(state, record, key) {
+  if (key !== record.questionKey || key !== record.deliveredQuestionKey) {
+    return false;
+  }
+  return focusedQuestion(state, record, key);
+}
+
+function focusedQuestion(state, record, key) {
+  const current = state.interaction;
+  return current.kind === "question" &&
+    current.threadId === record.threadId && current.key === key;
+}
+
+function selectLaunch(bridge, record, context) {
+  const { state } = bridge;
+  const { projectId, threadId } = record;
+  if (context.version !== state.interaction.version) return;
+  if (state.activeProjectId !== projectId) return;
+  bridge.selectWebThread(threadId, -1);
+  state.activeThreadByProject[projectId] = threadId;
+  focus(state);
+}
+
 export const taskCommands = {
   async captureBaseline(root) {
     if (!root) return null;
@@ -95,7 +133,7 @@ export const taskCommands = {
       clientRequestId: `wx-${meta.id}`,
     };
     return await this.runPlan("launch", [{ kind: "launch", args }], {
-      project, baselineChanges,
+      project, baselineChanges, version: this.state.interaction.version,
     });
   },
 
@@ -126,17 +164,13 @@ export const taskCommands = {
       updatedAt: now,
     };
     this.state.threads[record.threadId] = record;
-    this.selectWebThread(record.threadId, -1);
     this.state.threadCodes[code] = record.threadId;
-    this.state.activeProjectId = project.id;
-    this.state.replyConflict = null;
-    this.state.activeThreadByProject[project.id] = record.threadId;
-    this.state.pendingNew = false;
+    selectLaunch(this, record, plan.context);
     return acceptTask(record, result);
   },
 
   async handlePlainMessage(text, meta) {
-    requireReplyThread(this);
+    verifyReplyContext(this);
     checkLength(text, "消息");
     const id = this.state.activeProjectId;
     if (!id) return this.firstMessage(text, meta);
@@ -146,7 +180,7 @@ export const taskCommands = {
 
   async routeProjectMessage(project, text, meta) {
     const record = this.currentRecord();
-    if (this.state.pendingNew || !record) {
+    if (this.state.interaction.kind === "new" || !record) {
       return this.launchThread(project, text, meta);
     }
     return this.sendToThread(record, text, meta);
@@ -197,7 +231,7 @@ export const taskCommands = {
   },
 
   async continueThread(record, thread, text, meta) {
-    if (record.questionKey) {
+    if (record.questionKey || this.state.interaction.kind === "question") {
       throw new Error("原问题已失效，请发送 /status 核对后再继续。");
     }
     const root = await this.workspaceRootFor(record).catch(() => "");
@@ -229,10 +263,11 @@ export const taskCommands = {
     const requests = await readQuestions(this.t3, record.threadId, requestIds);
     requests.forEach(request => validateQuestions(request.questions));
     const key = questionKey(requests);
-    if (key !== record.questionKey || key !== record.deliveredQuestionKey) {
+    if (!canAnswer(this.state, record, key)) {
       throw new Error("问题已变化或尚未送达，请发送 /status 核对后再回答。");
     }
     const operations = answerOperations(record.threadId, requests, text);
+    focus(this.state);
     record.questionKey = null;
     record.deliveredQuestionKey = null;
     return await this.runPlan("reply", operations, { reply: null });

@@ -1,5 +1,7 @@
+import { focus, initInteraction } from "./interaction.mjs";
+
 export function createEmptyState() {
-  return {
+  const state = {
     cursor: "",
     seen: [],
     inbox: {},
@@ -19,6 +21,8 @@ export function createEmptyState() {
     lastChanges: null,
     threadCodes: {},
   };
+  focus(state);
+  return state;
 }
 
 export function createThreadRecord() {
@@ -77,7 +81,6 @@ function restoreCursor(cursor) {
 
 function restoreSelection(state, raw) {
   state.activeProjectId = raw.activeProjectId ?? null;
-  state.replyConflict = objectOr(raw.replyConflict, null);
   state.activeThreadByProject = objectOr(raw.activeThreadByProject, {});
   state.webSelection = objectOr(raw.webSelection, null);
   state.selection.modelSelection = raw.selection?.modelSelection ?? null;
@@ -105,7 +108,7 @@ function restoreThreadHistory(state, raw) {
 function restoreJournal(state, raw) {
   state.cursor = restoreCursor(raw.cursor);
   state.inbox = objectOr(raw.inbox, {});
-  state.outbox = listOf(raw.outbox);
+  state.outbox = [...listOf(raw.outbox)];
   state.seen = listOf(raw.seen).map(String);
   state.contextToken = textOf(raw.contextToken);
 }
@@ -116,5 +119,6 @@ export function normalizeState(raw) {
   restoreJournal(state, raw);
   restoreSelection(state, raw);
   restoreThreadHistory(state, raw);
+  initInteraction(state, raw);
   return state;
 }

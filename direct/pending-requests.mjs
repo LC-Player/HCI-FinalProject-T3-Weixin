@@ -38,6 +38,7 @@ function describeRequest(request) {
   return {
     requestId: text ? request.id : null,
     kind: request.kind,
+    detail: request.approval?.prompt,
     description: text
       ? describeApproval({ title: request.approval.title, text })
       : describeRequestKind(request.kind),
@@ -52,9 +53,16 @@ function withoutIds(items) {
   }));
 }
 
+function approvalIdentity(item) {
+  const parts = [item.requestId, item.kind, item.description];
+  if (item.detail && !item.description.endsWith(item.detail)) {
+    parts.push(createHash("sha256").update(item.detail).digest("hex"));
+  }
+  return parts;
+}
+
 export function approvalKey(approvals) {
-  return "a:" + JSON.stringify(approvals.map(item =>
-    [item.requestId, item.kind, item.description]));
+  return "a:" + JSON.stringify(approvals.map(approvalIdentity));
 }
 
 function rememberApproval(record, key, review) {
@@ -91,7 +99,7 @@ function unverified(record, key) {
 function reviewedNotice(record, key, text) {
   const notice = { key, text, label: "等待审批" };
   if (record.approvalKey === key) {
-    notice.review = { threadId: record.threadId, key };
+    notice.review = { threadId: record.threadId, key, kind: "approval" };
   }
   return notice;
 }
@@ -110,9 +118,16 @@ function approvalHint(current, count) {
     : "回复 /approve 批准，或 /reject [原因] 拒绝。";
 }
 
+export function requirePromptDelivery(bridge, { promptId }) {
+  if (!promptId || bridge.state.outbox.some(entry => entry.id === promptId)) {
+    throw new Error("请等确认提示送达后重新选择。");
+  }
+}
+
 export function requireReplyThread(bridge) {
   const { replyConflict, activeProjectId, threads } = bridge.state;
-  if (!replyConflict || replyConflict.projectId !== activeProjectId) return;
+  if (!bridge.currentRecord()) return;
+  if (replyConflict?.projectId !== activeProjectId) return;
   const code = threads[replyConflict.threadId]?.code;
   throw new Error(`上一条待处理通知来自会话 ${code}。` +
     `请先 /use ${code}，或发送 /status 核对当前会话。`);
@@ -124,12 +139,31 @@ export function questionKey(requests) {
 }
 
 export async function readQuestions(t3, threadId, ids) {
+  if (!uniqueIds(ids)) throw new Error("问题编号异常，请在 T3 处理。");
   const requests = [];
   for (const id of ids) {
     const data = await t3.pendingRead(threadId, id);
+    verifyRequestId(data, id);
     requests.push({ requestId: id, questions: data.questions ?? [] });
   }
   return requests;
+}
+
+function verifyRequestId(data, id) {
+  if (data.requestId != null && data.requestId !== id) {
+    throw new Error("问题编号已变化，请重新核对。");
+  }
+}
+
+function uniqueIds(ids) {
+  return ids.every(Boolean) && new Set(ids).size === ids.length;
+}
+
+function validQuestions({ questions }) {
+  if (!questions.length || !uniqueIds(questions.map(q => q.id))) {
+    return false;
+  }
+  return questions.every(q => q.question?.trim());
 }
 
 function rememberQuestions(record, key, polling) {
@@ -141,8 +175,15 @@ function rememberQuestions(record, key, polling) {
 async function questionNotice(t3, record, ids, polling) {
   const requests = await readQuestions(t3, record.threadId, ids);
   const key = questionKey(requests);
+  if (!requests.every(validQuestions)) {
+    return { key, text: "问题内容或编号异常，请在 T3 处理。" };
+  }
   rememberQuestions(record, key, polling);
   const questions = requests.flatMap(r => r.questions);
+  return formatNotice(record, key, questions);
+}
+
+function formatNotice(record, key, questions) {
   const lines = [`会话 ${record.code} 等待你的回答：`, formatQuestions(questions)];
   if (key !== record.questionKey) {
     lines.push("问题已变化，请发送 /status 重新核对。");
@@ -153,7 +194,7 @@ async function questionNotice(t3, record, ids, polling) {
   }
   return {
     key, text: lines.join("\n"), label: "等待回答",
-    review: { threadId: record.threadId, key },
+    review: { threadId: record.threadId, key, kind: "question" },
   };
 }
 
