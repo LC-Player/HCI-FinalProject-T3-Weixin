@@ -10,9 +10,50 @@ import {
   buildQuestionAnswers,
   describeText,
   parseLeadingPath,
+  phaseOf,
   threadCode,
   titleFromText,
 } from "./policy.mjs";
+
+function validateQuestions(questions) {
+  if (!questions.length) throw new Error("待回答的问题没有内容。");
+  const ids = questions.map(q => q.id);
+  if (new Set(ids).size !== ids.length) {
+    throw new Error("同一请求内的问题编号重复，请在 T3 处理。");
+  }
+}
+
+function answerOperations(threadId, requests, text) {
+  const questions = requests.flatMap(request => request.questions);
+  const numbered = questions.map((question, id) => ({ ...question, id }));
+  const answers = buildQuestionAnswers(numbered, text);
+  let offset = 0;
+  return requests.map(({ requestId, questions }) => {
+    const pairs = questions.map(q => [q.id, answers[offset++]]);
+    return {
+      kind: "answer",
+      args: { threadId, requestId, answers: Object.fromEntries(pairs) },
+    };
+  });
+}
+
+function checkLength(text, label) {
+  if (describeText(text).chars > MAX_MESSAGE_LENGTH) {
+    throw new Error(`${label}内容须为 1 至 ${MAX_MESSAGE_LENGTH} 字。`);
+  }
+}
+
+async function launchMode(bridge, project, selection) {
+  const key = JSON.stringify([project.id, selection.instanceId]);
+  const mode = modeFor(bridge.state, key);
+  if (mode.id === "approval-required") return mode.id;
+  const caps = await bridge.t3.capabilities();
+  const allowed = allowedModes(caps, selection.instanceId);
+  if (!allowed.some(item => item.id === mode.id)) {
+    throw new Error("已保存的权限超过微信授权，请说“设置工具调用权限”改为需要审批后重试。");
+  }
+  return mode.id;
+}
 
 export const taskCommands = {
   async captureBaseline(root) {
@@ -31,26 +72,23 @@ export const taskCommands = {
   },
 
   async launchThread(project, task, meta) {
-    const { chars } = describeText(task);
+    checkLength(task, "任务");
     if (!task.trim()) throw new Error("任务内容不能为空。");
-    if (chars > MAX_MESSAGE_LENGTH) throw new Error(`任务内容须为 1 至 ${MAX_MESSAGE_LENGTH} 字。`);
     if (!this.state.selection.modelSelection) {
-      this.state.selection.modelSelection = await this.resolveDefaultModel(project);
+      const model = await this.resolveDefaultModel(project);
+      this.state.selection.modelSelection = model;
       await this.save();
     }
     const selection = this.state.selection.modelSelection;
-    const mode = modeFor(this.state, JSON.stringify([project.id, selection.instanceId]));
-    if (mode.id !== "approval-required") {
-      const allowed = allowedModes(await this.t3.capabilities(), selection.instanceId);
-      if (!allowed.some(item => item.id === mode.id)) throw new Error("已保存的权限超过微信授权，请说“设置工具调用权限”改为需要审批后重试。");
-    }
+    const runtimeMode = await launchMode(this, project, selection);
+    const effort = this.state.efforts[modelKey(selection)];
     const baselineChanges = await this.captureBaseline(project.workspaceRoot);
     const args = {
       projectId: project.id,
       title: titleFromText(task),
       message: task,
-      modelSelection: withEffort(selection, this.state.efforts[modelKey(selection)]),
-      runtimeMode: mode.id,
+      modelSelection: withEffort(selection, effort),
+      runtimeMode,
       clientRequestId: `wx-${meta.id}`,
     };
     return await this.runPlan("launch", [{ kind: "launch", args }], {
@@ -74,7 +112,8 @@ export const taskCommands = {
       title: args.title,
       link: result.link ?? "",
       runtimeMode: args.runtimeMode,
-      providerInstanceId: result.modelSelection?.instanceId ?? selection.instanceId,
+      providerInstanceId: result.modelSelection?.instanceId
+        ?? selection.instanceId,
       model: result.modelSelection?.model ?? selection.model,
       baselineChanges,
       progressNotified: false,
@@ -93,52 +132,66 @@ export const taskCommands = {
   },
 
   async handlePlainMessage(text, meta) {
-    const { chars } = describeText(text);
-    if (chars > MAX_MESSAGE_LENGTH) throw new Error(`消息内容须为 1 至 ${MAX_MESSAGE_LENGTH} 字。`);
-    let project = null;
-    if (this.state.activeProjectId) project = await this.getProjectById(this.state.activeProjectId);
-    if (!project) {
-      const leading = parseLeadingPath(text);
-      if (leading) {
-        const resolved = resolve(leading.path);
-        const info = await stat(resolved).catch(() => null);
-        if (!info?.isDirectory()) throw new Error(`目录不存在：${resolved}`);
-        project = await this.ensureRegisteredProject(resolved);
-        await this.setActiveProject(project);
-        if (!leading.rest) {
-          await this.save();
-          return `当前项目：${project.title}（${project.workspaceRoot}）\n发送任务内容开始新会话。`;
-        }
-        return await this.launchThread(project, leading.rest, meta);
-      }
-      const projects = await this.t3.projectList();
-      if (projects.length === 1) {
-        project = projects[0];
-        await this.setActiveProject(project);
-        return await this.launchThread(project, text, meta);
-      }
-      return await this.noProjectPrompt();
-    }
-    if (this.state.pendingNew) return await this.launchThread(project, text, meta);
+    checkLength(text, "消息");
+    const id = this.state.activeProjectId;
+    if (!id) return this.firstMessage(text, meta);
+    const project = await this.getProjectById(id);
+    return this.routeProjectMessage(project, text, meta);
+  },
+
+  async routeProjectMessage(project, text, meta) {
     const record = this.currentRecord();
-    if (!record) return await this.launchThread(project, text, meta);
-    return await this.sendToThread(record, text, meta);
+    if (this.state.pendingNew || !record) {
+      return this.launchThread(project, text, meta);
+    }
+    return this.sendToThread(record, text, meta);
+  },
+
+  async firstMessage(text, meta) {
+    const leading = parseLeadingPath(text);
+    if (leading) return this.startFromPath(leading, meta);
+    const projects = await this.t3.projectList();
+    if (projects.length !== 1) return this.noProjectPrompt();
+    await this.setActiveProject(projects[0]);
+    return this.launchThread(projects[0], text, meta);
+  },
+
+  async startFromPath(leading, meta) {
+    const resolved = resolve(leading.path);
+    const info = await stat(resolved).catch(() => null);
+    if (!info?.isDirectory()) throw new Error(`目录不存在：${resolved}`);
+    const project = await this.ensureRegisteredProject(resolved);
+    await this.setActiveProject(project);
+    if (leading.rest) return this.launchThread(project, leading.rest, meta);
+    await this.save();
+    return `当前项目：${project.title}（${project.workspaceRoot}）\n发送任务内容开始新会话。`;
   },
 
   async sendToThread(record, text, meta) {
-    const fresh = await this.t3.readThread({ threadId: record.threadId, view: "activity", limit: 10, maxCharsPerItem: 2000 });
+    const fresh = await this.t3.readThread({
+      threadId: record.threadId, view: "activity",
+      limit: 10, maxCharsPerItem: 2000,
+    });
     const thread = fresh.thread;
     if (!thread) throw new Error("T3 未返回线程状态。");
-    const pendingCount = thread.pendingRequestCount ?? 0;
-    if (pendingCount > 0 || thread.status === "waiting") {
-      const pending = await this.t3.pendingList(record.threadId);
-      if ((pending.requestIds ?? []).length) {
-        return await this.answerPendingRequests(record, pending.requestIds, text);
-      }
-      const approvals = await this.pendingApprovals(record, fresh.items ?? []);
-      const detail = approvals.length ? `（${approvals.map(item => item.description).join("；")}）` : "";
-      throw new Error(`会话 ${record.code} 正在等待审批${detail}。请先发送 /approve 或 /reject 处理。`);
+    if (phaseOf(thread.status, thread.pendingRequestCount) === "waiting") {
+      return this.replyToWaiting(record, fresh.items, text);
     }
+    return this.continueThread(record, thread, text, meta);
+  },
+
+  async replyToWaiting(record, items, text) {
+    const pending = await this.t3.pendingList(record.threadId);
+    const ids = pending.requestIds ?? [];
+    if (ids.length) return this.answerPendingRequests(record, ids, text);
+    const approvals = await this.pendingApprovals(record, items);
+    const names = approvals.map(item => item.description).join("；");
+    const detail = names ? `（${names}）` : "";
+    throw new Error(`会话 ${record.code} 正在等待审批${detail}。` +
+      "请先发送 /approve 或 /reject 处理。");
+  },
+
+  async continueThread(record, thread, text, meta) {
     const root = await this.workspaceRootFor(record).catch(() => "");
     const baselineChanges = await this.captureBaseline(root);
     const args = {
@@ -168,23 +221,11 @@ export const taskCommands = {
     const requests = [];
     for (const requestId of requestIds) {
       const data = await this.t3.pendingRead(record.threadId, requestId);
-      requests.push({ requestId, questions: data.questions ?? [] });
+      const questions = data.questions ?? [];
+      validateQuestions(questions);
+      requests.push({ requestId, questions });
     }
-    const allQuestions = requests.flatMap(request => request.questions);
-    if (!allQuestions.length) throw new Error("待回答的问题没有内容。");
-    const answers = buildQuestionAnswers(allQuestions, text);
-    const operations = requests.map(request => {
-      const subset = {};
-      for (const question of request.questions) subset[question.id] = answers[question.id];
-      return {
-        kind: "answer",
-        args: {
-          threadId: record.threadId,
-          requestId: request.requestId,
-          answers: subset,
-        },
-      };
-    });
+    const operations = answerOperations(record.threadId, requests, text);
     return await this.runPlan("reply", operations, { reply: null });
   },
 };

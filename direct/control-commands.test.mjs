@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createBridge, setThreadActive, wechat } from "./bridge-fixture.mjs";
+import {
+  approvalRequest, createBridge, setThreadActive, wechat,
+} from "./bridge-fixture.mjs";
 
 async function running(options) {
   const fixture = createBridge(options);
@@ -16,9 +18,7 @@ async function running(options) {
   const decisions = () => t3.calls.filter(([kind]) => kind === "approval");
   function pending(...ids) {
     thread.pendingRequestCount = ids.length;
-    t3.runtimeRequests.set(threadId, ids.map(id => ({
-      id, kind: "command", status: "pending",
-    })));
+    t3.runtimeRequests.set(threadId, ids.map(id => approvalRequest(id)));
   }
   return { ...fixture, send, threadId, thread, decisions, pending };
 }

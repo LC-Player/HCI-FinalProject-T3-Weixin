@@ -8,8 +8,15 @@ function selectTargets(record, approvals, value, requestId) {
   if (typeof requestId === "string") {
     return { targets: voiceTarget(approvals, requestId) };
   }
-  if (record.approvalKey !== approvalKey(approvals)) throw new Error(REVIEW);
+  requireDelivery(record, approvalKey(approvals));
   return selectByNumber(approvals, value);
+}
+
+function requireDelivery(record, key) {
+  if (record.approvalKey !== key) throw new Error(REVIEW);
+  if (record.deliveredApprovalKey !== record.approvalKey) {
+    throw new Error("审批清单尚未送达，请发送 /status 重新核对。");
+  }
 }
 
 function voiceTarget(approvals, requestId) {
@@ -41,20 +48,32 @@ function operations(threadId, targets, decision, feedback) {
 async function decide(bridge, record, value, requestId, decision) {
   const approvals = await bridge.pendingApprovals(record);
   if (!approvals.length) return `会话 ${record.code} 当前没有等待审批的请求。`;
+  checkApprovalDetails(bridge, approvals, requestId);
   const { targets, feedback } = selectTargets(
     record, approvals, value, requestId,
   );
   return submitDecision(bridge, record, targets, decision, feedback);
 }
 
-async function submitDecision(bridge, record, targets, decision, feedback) {
-  if (targets.some(target => !target.requestId)) {
-    throw new Error("未能读取审批请求编号，请稍后重试。");
+function checkApprovalDetails(bridge, approvals, requestId) {
+  if (approvals.some(item => !item.requestId)) {
+    throw new Error("无法核实审批内容，请在 T3 处理。");
   }
+  if (typeof requestId === "string") requirePromptDelivery(bridge);
+}
+
+function requirePromptDelivery(bridge) {
+  if (bridge.state.outbox.length) {
+    throw new Error("请等确认消息送达后重新选择审批项。");
+  }
+}
+
+async function submitDecision(bridge, record, targets, decision, feedback) {
   const plan = operations(record.threadId, targets, decision, feedback);
   const action = decision === "accept" ? "批准" : "拒绝";
   const reply = approvalReply(record, targets, action, feedback);
   record.approvalKey = null;
+  record.deliveredApprovalKey = null;
   return bridge.runPlan("reply", plan, { reply });
 }
 

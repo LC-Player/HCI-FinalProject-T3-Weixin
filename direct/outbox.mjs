@@ -11,10 +11,11 @@ export class Outbox {
     this.sending = null;
   }
 
-  enqueue(text) {
+  enqueue(text, review) {
     if (!text) return;
     const chunks = this.chunked ? splitMessage(text) : [text];
     const entries = chunks.map(text => ({ id: randomUUID(), text }));
+    entries.at(-1).review = review;
     this.store.state.outbox.push(...entries);
   }
 
@@ -40,9 +41,15 @@ export class Outbox {
       return false;
     }
     await this.store.run(async () => {
+      if (entry.review) this.confirmReview(entry.review);
       this.store.state.outbox.shift();
       await this.store.save();
     });
     return true;
+  }
+
+  confirmReview({ threadId, key }) {
+    const record = this.store.state.threads[threadId];
+    if (record?.approvalKey === key) record.deliveredApprovalKey = key;
   }
 }

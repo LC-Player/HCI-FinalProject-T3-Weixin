@@ -132,6 +132,7 @@ export const threadMonitor = {
   markTerminalNotified(record, runKey, terminalKey) {
     record.submission = null;
     record.approvalKey = null;
+    record.deliveredApprovalKey = null;
     record.notifiedTerminal = terminalKey;
     record.notifiedRunId = runKey;
     record.notifiedPhase = record.status;
@@ -151,7 +152,7 @@ export const threadMonitor = {
 
   applyWaitingNotice(record, pending) {
     if (!pending || record.pendingKey === pending.key) return;
-    this.outbox.enqueue(pending.text);
+    this.outbox.enqueue(pending.text, pending.review);
     record.pendingKey = pending.key;
     record.notifiedRunId = record.latestRunId;
     record.notifiedPhase = "waiting";
